@@ -1,5 +1,27 @@
 # Changelog
 
+## [3.9.0] - 2026-12-07
+
+An optional Claude Code module: failed Bash calls are redacted, and an agent can ask for a secret through a masked box. The Python plugin hooks stay the guarantee; the module does nothing where Claude Code has no hooks-module API.
+
+### Added
+- `plugin/hooks/register.jsx`, named in `hooks/hooks.json` under `modules`. Its logic is plain ESM with injected dependencies (`modlogic.js`, `failed-call.js`, `request-secret.js`) and is covered by `node --test "tests/mod/*.test.mjs"` (a directory argument works on newer Node but runs as a file on Node 22, the version CI uses).
+- Failed Bash calls: a `tool.call` hook wraps the call and, for an error result, sends `{result, text}` through `skey hook post` and refuses the call with the redacted text, which reaches the model as a tool error with the error flag set (gotcha: on Claude Code 2.1.337 a rewritten result either failed Bash's output-shape check or lost the error flag, so a refusal is the shape that works). A failure with nothing to hide passes through unchanged. The session folder is sent with the event so `skey` can search the project's dotenv files, and an answer that is only a note (dotenv files or keychain unchecked) withholds the output: unchecked is not clean. If `skey` is missing, exits non-zero, times out or prints something unreadable, the output is withheld instead of passed on. This narrows the biggest stated limit (Claude Code runs `PostToolUse` only for a call that succeeds). `skey` is run by the plugin's own absolute path (`$.plugin.root`), never looked up on PATH, so a planted `skey` cannot receive what the user types.
+- `request_secret(name, reason)`: a masked box (one dot per character; the real text stays in the module's memory) stores a new secret with `skey add` over stdin. The agent is told only the name. A name that already exists is refused (replacing a value is a rotation, which stays terminal-only). The agent's reason line is stripped of control and direction characters and cut to 200 characters. It covers adding a secret only: never `--config`, `sync`, `rotate`, `config` or `approve`.
+- `skey doctor` reports whether the module file ships, warns when the Claude Code version is older than the range it was tested on, and warns about `disableAllHooks` or `allowManagedHooksOnly` in the user and project settings.
+- CI runs the node tests.
+
+### Why
+Claude Code skips `PostToolUse` for a failed call and a hook cannot rewrite that error, so a secret a failing command printed reached the model; adding a secret meant a trip to a terminal. A hooks module can rewrite a failed call's result and open a pane, which hooks cannot.
+
+### Gotchas
+- Tested only on Claude Code 2.1.333 to 2.1.337 (checked live, interactively, in tmux); the plugin itself still supports 2.1.295 and later. Mods load only in a trusted folder and can be switched off by `disableAllHooks`, a managed policy or a remote switch; the module cannot tell you it is off.
+- Names are lowercase (`^[a-z][a-z0-9_]{0,63}$`, the rule of `skey add`): an env-style `STRIPE_KEY` is refused. A test compares the module's copy of the rule with `store.NAME_RE`.
+- `$.process.run` takes the stdin text as `stdin`. The option `input` is silently ignored and gives the child an empty stdin. A non-zero exit resolves with `exitCode`; only a failure to start rejects.
+- The module loader refuses a bare read of `$` (such as `Object.keys($)`), and a hook that passes `$` around must keep the calls spelled `$.noun.method(...)`.
+- The box wait uses `sleep`, so it is for macOS and Linux; under 144 columns the pane cannot open and the agent is told to ask you to run `skey add <name>` in a terminal.
+- CI's pinned `claude plugin validate --profile directory --strict` (2.1.309) accepts the module and passes. Newer versions fail the same command on main because of a `bin/` warning, which is why the pin exists.
+
 ## [3.8.0] - 2026-12-07
 
 A prompt that @-mentions a dotenv file is blocked before it is sent.

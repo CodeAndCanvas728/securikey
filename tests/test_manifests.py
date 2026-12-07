@@ -65,6 +65,11 @@ class HooksManifestTest(unittest.TestCase):
         script = PLUGIN / "bin" / "skey"
         self.assertTrue(os.access(script, os.X_OK))
 
+    def test_the_optional_mod_is_one_existing_module(self):
+        manifest = load(PLUGIN / "hooks" / "hooks.json")
+        self.assertEqual(manifest["modules"], ["./register.jsx"])
+        self.assertTrue((PLUGIN / "hooks" / "register.jsx").is_file())
+
     def test_the_input_and_prompt_hooks_fail_closed(self):
         hooks = load(PLUGIN / "hooks" / "hooks.json")["hooks"]
         for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit"):

@@ -16,6 +16,20 @@ What covers it: **`skey run` filters its own command's output** when stdout is p
 
 What is still exposed: a command that fails and printed a secret it did not get through `skey run` (a file it read, a variable already in the environment). Rotate a secret that was printed. The warning is pinned in `tests/test_hooks.py::FailedToolCallTest`, the filter in `tests/test_runfilter.py`.
 
+## The optional Claude Code module
+
+`plugin/hooks/register.jsx` is a Claude Code hooks module declared in `hooks/hooks.json` under `modules`. It adds two things and guarantees neither: the plugin hooks and `skey` stay the control.
+
+- **Failed Bash calls.** A `tool.call` hook wraps the call; when the result is an error it sends `{result, text}` through `skey hook post` (the same redaction as a successful call) and refuses the call with the redacted text, which reaches the model as a tool error (a rewritten result either failed Bash's output-shape check or lost the error flag, checked on 2.1.337). A failure with nothing to hide passes through unchanged. If `skey` is missing, exits non-zero, times out or prints something unreadable, the output is withheld, not passed on. Only Bash, and only failed results; successful results stay with `PostToolUse`. On a version without a hooks-module API the plugin hooks still run and the module does nothing.
+- **`request_secret`.** A masked box (a pane that draws one dot per character; the real text is kept in the module's memory) stores a new secret with `skey add` over stdin. The value is never in argv, in the tool result or in the model's context. Names are lowercase letters, digits and `_` (the same rule as `skey add`). An existing name is refused. The reason line the agent writes is stripped of control and direction characters and cut to 200 characters before it is drawn.
+
+What it does not cover:
+- It was tested only on Claude Code 2.1.333 to 2.1.337 (the plugin itself supports 2.1.295 and later). `skey doctor` says whether the module file ships, and warns about `disableAllHooks` or `allowManagedHooksOnly` in the settings it can read; it cannot see whether Claude Code loaded the module, and it cannot see a managed policy or a remote switch.
+- Mods load only in a trusted folder; an interactive session asks before running anything in an untrusted one, and `claude -p` does not ask.
+- The mask is drawn by the module: a paste can show for one frame, and editing in the middle of the field is not tracked. In a terminal narrower than 144 columns the box cannot open and the agent is told to ask you to run `skey add <name>` in a terminal. The wait uses `sleep`, so the box is for macOS and Linux.
+- A failed call to any tool other than Bash is still not redacted. The module does not change the local transcript guarantee: it covers the calls it rewrites.
+- `skey run` still covers the commands it starts, with or without the module.
+
 ## Output
 
 - A command can't be un-run: a script that sends a secret over the network still sends it. Redaction controls what the **model** sees.

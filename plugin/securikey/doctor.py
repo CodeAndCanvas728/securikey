@@ -17,6 +17,9 @@ from securikey.store import VaultError, current_service
 
 MIN_CLAUDE = (2, 1, 295)  # the first Claude Code with the hook output fields securikey uses
 KEYCHAIN_TIMEOUT = 20.0  # seconds; a daemon cannot answer the macOS keychain prompt
+MOD_TESTED = (2, 1, 333)  # the oldest Claude Code the optional hooks module was tested on (up to 2.1.337)
+MOD_OFF_KEYS = ("disableAllHooks", "allowManagedHooksOnly")  # settings that stop a hooks module loading
+MOD_FILE = Path(__file__).resolve().parent.parent / "hooks" / "register.jsx"
 
 
 def read_with_timeout(store, timeout):
@@ -50,6 +53,25 @@ def _claude_version(run=subprocess.run):
     return tuple(int(g) for g in match.groups()) if match else None
 
 
+def _settings_files(environ, project_dir):
+    root = Path(environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude"))
+    project = Path(project_dir) if project_dir is not None else Path.cwd()
+    return [root / "settings.json", project / ".claude" / "settings.json", project / ".claude" / "settings.local.json"]
+
+
+def _hooks_turned_off(files):
+    """[(file, key)] for each settings file that turns hooks off. An unreadable file says nothing."""
+    found = []
+    for path in files:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            found.extend((path, key) for key in MOD_OFF_KEYS if data.get(key) is True)
+    return found
+
+
 def _user_scope_enabled(environ):
     """Whether securikey is enabled in the user settings, which `--setting-sources user` reads."""
     root = Path(environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude"))
@@ -62,7 +84,7 @@ def _user_scope_enabled(environ):
 
 
 def run_checks(store, headless=False, environ=None, which=shutil.which, claude_version=_claude_version,
-               timeout=KEYCHAIN_TIMEOUT):
+               timeout=KEYCHAIN_TIMEOUT, mod_file=MOD_FILE, project_dir=None):
     """[(status, text)]: status is "ok", "warn" or "FAIL". Outside headless mode the two checks about
     the unattended setup (Claude Code version, user-scope install) are warnings, not failures."""
     environ = os.environ if environ is None else environ
@@ -88,6 +110,17 @@ def run_checks(store, headless=False, environ=None, which=shutil.which, claude_v
                                                                    ".".join(map(str, MIN_CLAUDE)))))
     else:
         results.append(("ok", "Claude Code %s" % ".".join(map(str, version))))
+
+    if mod_file.is_file():
+        # Doctor cannot see whether Claude Code loaded the module, only that the file ships.
+        if version is not None and version < MOD_TESTED:
+            results.append(("warn", "the optional Claude Code mod was tested on 2.1.333 and newer; this Claude Code is "
+                                    "older, so the mod may not load (the plugin hooks do not depend on it)"))
+        else:
+            results.append(("ok", "the optional Claude Code mod is present (doctor cannot see it loading); "
+                                  "tested on 2.1.333 to 2.1.337"))
+        for path, key in _hooks_turned_off(_settings_files(environ, project_dir)):
+            results.append(("warn", "%s sets %s, so the optional mod cannot run" % (path, key)))
 
     results.append(("ok", "securikey is enabled at user scope") if _user_scope_enabled(environ) else
                    (soft, "securikey is not enabled in ~/.claude/settings.json; a run with "

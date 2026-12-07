@@ -6,7 +6,7 @@
 
 **Keeps API keys and tokens out of your coding agent's context.** Secrets live in the OS keychain, and the agent only ever works with their **names**. A prompt or tool call that contains a secret is blocked, and tool output is redacted before the model sees it. Built for Claude Code, and the same checks run in [Mistral Vibe](#other-harnesses-vibe-pi-opencode), [Pi](#other-harnesses-vibe-pi-opencode) and [OpenCode](#other-harnesses-vibe-pi-opencode).
 
-One gap, stated up front: in Claude Code, if a command that did **not** get its secret through `skey run` fails (non-zero exit), the redaction hook is skipped and the model sees what it printed. [Details and what covers it](#known-gap-a-failing-command). Vibe, Pi and OpenCode do not have this gap.
+One gap, stated up front: in Claude Code, if a command that did **not** get its secret through `skey run` fails (non-zero exit), the redaction hook is skipped and the model sees what it printed. [Details and what covers it](#known-gap-a-failing-command). An optional Claude Code module narrows it on recent versions. Vibe, Pi and OpenCode do not have this gap.
 
 ![Terminal recording: the agent runs a command with a stored token; the output shows the name, not the value, and the exit status is kept](docs/demo.gif)
 
@@ -48,6 +48,8 @@ Detection is exact for stored secrets (including their base64 and URL-encoded fo
 ### Known gap: a failing command
 
 Claude Code runs the redaction hook only when a tool call succeeds. A command that exits non-zero hands its output to the model unredacted, and no hook can change that (checked on Claude Code 2.1.316). SecuriKey detects a secret in a failed call and warns you, and `skey run` covers the commands it starts. A failing command that read a secret some other way is not covered: rotate a secret that was printed. This is Claude Code's limit: the hooks of Vibe, Pi and OpenCode can rewrite an error, so failed calls are redacted there. See [docs/limits.md](docs/limits.md#a-failed-call-is-not-redacted-unless-skey-run-started-it).
+
+**Optional module (Claude Code 2.1.333 and newer).** The plugin also ships a Claude Code hooks module (`plugin/hooks/register.jsx`) that redacts the output of a *failed* Bash call: it sends the error through `skey hook post` and hands the model the redacted copy, or withholds the output if the check fails. It is a bonus, not a guarantee. It does nothing where Claude Code has no hooks-module API, it can be switched off (`disableAllHooks`, a managed policy, or a remote switch), and it was tested only on 2.1.333 to 2.1.337. Where it is off, the warning above is the only cover. [Details](docs/limits.md#the-optional-claude-code-module).
 
 ## Limits at a glance
 
@@ -130,6 +132,10 @@ skey import .env --dry-run && skey import .env     # the secrets it recognised b
 skey run --dotenv .env -- npm run dev
 skey rm github
 ```
+
+### Adding a secret without leaving the session
+
+With the optional module, an agent that needs a secret calls `request_secret(name, reason)`. A masked box opens, you type or paste the value (it shows dots), and it is stored with `skey add`. The agent is told only that it was stored. A name that already exists is refused (replacing a value is a rotation: `skey rotate`, in your terminal). It covers adding only; `sync`, `rotate`, `config` and `approve` stay terminal-only.
 
 ### Requests from an agent
 

@@ -1263,5 +1263,34 @@ class WarningMergeTest(unittest.TestCase):
         self.assertNotIn("problem 5", out["systemMessage"])
 
 
+class ModFailedResultTest(unittest.TestCase):
+    """The optional Claude Code mod sends a failed Bash result through the post hook as {"result", "text"}."""
+
+    GH = "ghp_" + "a1B2c3D4e5" * 4  # assembled: the CI secret scan flags a whole token
+
+    def test_result_and_text_are_both_redacted_and_both_keys_survive(self):
+        response = {"result": "Error: Exit code 3\n" + self.GH, "text": "Exit code 3\n" + self.GH}
+        out = hooks.handle("post", {"tool_name": "Bash", "tool_response": response}, STORE)
+        updated = out["hookSpecificOutput"]["updatedToolOutput"]
+        self.assertEqual(set(updated), {"result", "text"})
+        self.assertNotIn(self.GH, repr(out))
+        self.assertIn("Exit code 3", updated["text"])
+        self.assertIn("Exit code 3", updated["result"])
+
+
+    def test_a_dotenv_value_in_a_failed_result_is_redacted_when_the_event_carries_cwd(self):
+        value = "Dotenv-Value-" + "Zz91Qq27Xx"
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".env").write_text("API_TOKEN=%s\n" % value)
+            response = {"result": "Error: " + value, "text": "Exit code 3\n" + value}
+            out = hooks.handle("post", {"tool_name": "Bash", "cwd": tmp, "tool_response": response}, STORE)
+        self.assertNotIn(value, repr(out))
+        self.assertIn("updatedToolOutput", repr(out))
+
+    def test_without_cwd_the_answer_is_a_note_only_which_the_mod_treats_as_unchecked(self):
+        out = hooks.handle("post", {"tool_name": "Bash", "tool_response": {"result": "x", "text": "x"}}, STORE)
+        self.assertNotIn("hookSpecificOutput", out or {})
+
+
 if __name__ == "__main__":
     unittest.main()

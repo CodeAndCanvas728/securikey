@@ -257,16 +257,50 @@ class HeadlessTest(unittest.TestCase):
 
 
 class DoctorTest(unittest.TestCase):
-    def checks(self, store=None, headless=False, uv="/usr/bin/uv", version=(2, 1, 309), environ=None, config=None):
+    def checks(self, store=None, headless=False, uv="/usr/bin/uv", version=(2, 1, 309), environ=None, config=None,
+               project=None):
         home = tempfile.mkdtemp()
         if config is not None:
             Path(home, "settings.json").write_text(json.dumps(config))
         environ = {"CLAUDE_CONFIG_DIR": home, **(environ or {})}
         return doctor.run_checks(store or MemoryStore({"a": FAKE}), headless=headless, environ=environ,
-                                 which=lambda name: uv, claude_version=lambda: version, timeout=1)
+                                 which=lambda name: uv, claude_version=lambda: version, timeout=1,
+                                 project_dir=project)
 
     def statuses(self, results):
         return [status for status, _ in results]
+
+    def test_the_optional_mod_is_reported_present_with_its_tested_range(self):
+        text = "\n".join(t for _, t in self.checks(version=(2, 1, 337)))
+        self.assertIn("optional Claude Code mod is present", text)
+        self.assertIn("2.1.333 to 2.1.337", text)
+
+    def test_a_claude_code_older_than_the_tested_range_warns_about_the_mod(self):
+        results = self.checks(version=(2, 1, 300))
+        self.assertTrue(any(s == "warn" and "tested on 2.1.333" in t for s, t in results), results)
+
+    def test_settings_that_turn_hooks_off_warn_that_the_mod_cannot_run(self):
+        for key in ("disableAllHooks", "allowManagedHooksOnly"):
+            results = self.checks(config={key: True})
+            self.assertTrue(any(s == "warn" and "mod cannot run" in t and key in t for s, t in results), key)
+        project = Path(tempfile.mkdtemp())
+        (project / ".claude").mkdir()
+        (project / ".claude" / "settings.local.json").write_text(json.dumps({"disableAllHooks": True}))
+        results = self.checks(config={}, project=project)
+        self.assertTrue(any(s == "warn" and "mod cannot run" in t for s, t in results), results)
+
+    def test_an_unreadable_settings_file_is_not_a_mod_problem(self):
+        home = Path(tempfile.mkdtemp())
+        (home / "settings.json").write_text("not json {")
+        results = doctor.run_checks(MemoryStore({"a": FAKE}), environ={"CLAUDE_CONFIG_DIR": str(home)},
+                                    which=lambda n: "/x", claude_version=lambda: (2, 1, 337), timeout=1)
+        self.assertFalse(any("mod cannot run" in t for _, t in results), results)
+
+    def test_a_plugin_without_the_mod_file_prints_no_mod_line(self):
+        results = doctor.run_checks(MemoryStore({"a": FAKE}), environ={"CLAUDE_CONFIG_DIR": tempfile.mkdtemp()},
+                                    which=lambda n: "/x", claude_version=lambda: (2, 1, 337), timeout=1,
+                                    mod_file=Path("/nonexistent/register.jsx"))
+        self.assertFalse(any("mod" in t for _, t in results), results)
 
     def test_a_healthy_setup_passes_and_reports_counts_only(self):
         results = self.checks(headless=True, config={"enabledPlugins": {"securikey@codeandcanvas": True}})

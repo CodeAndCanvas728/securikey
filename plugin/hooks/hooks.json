@@ -1,5 +1,6 @@
 {
   "description": "securikey: keep secrets out of tool inputs, tool outputs and prompts.",
+  "modules": ["./register.jsx"],
   "hooks": {
     "SessionStart": [
       {

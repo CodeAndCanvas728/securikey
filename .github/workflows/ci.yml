@@ -37,6 +37,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Module tests
+        run: node --test "tests/mod/*.test.mjs"
       - name: Plugin and marketplace validate
         run: |
           npm install --global @anthropic-ai/claude-code@2.1.309

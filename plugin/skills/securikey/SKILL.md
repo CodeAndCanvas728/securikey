@@ -9,7 +9,7 @@ Secrets live in the OS keychain. You work with their **names**; values reach onl
 
 ## Rules
 - A new random secret (JWT secret, DB password, webhook secret): run `skey gen <name>` yourself. It makes the value, stores it and prints only that it did, so you never see it; use it with `skey run --env VAR=<name> -- <command>`. It refuses a name that exists (replacing a value is the user's). Never generate a value in shell and pipe it in.
-- Never ask the user to paste a secret into the chat. Ask them to run `skey add <name>` **in their own terminal** (it prompts with hidden input). Names: lowercase letters, digits, `_`.
+- Never ask the user to paste a secret into the chat. If a `request_secret` tool is listed, call it with the name and a one-line reason: the user types the value into a masked box and it is stored; you are told only that it was. It refuses a name that already exists (tell the user to run `skey rotate <name>` in their terminal). Otherwise ask them to run `skey add <name>` **in their own terminal** (it prompts with hidden input). Names: lowercase letters, digits, `_`.
 - Never put a secret value in a command, file, or message. Never try to recover a redacted value (`[securikey:NAME]`, `[redacted:KIND]`): the redaction is the point.
 - Don't read `.env` files (a hook blocks it). `.env.example` is fine.
 
@@ -29,7 +29,7 @@ Secrets live in the OS keychain. You work with their **names**; values reach onl
 | Check the setup before an unattended run | `skey doctor --headless` |
 | Find out which of several keys a service holds (it rejects one with 403), without anyone revealing a value | the user hashes each copied candidate in their own terminal and you compare 12-character prefixes: see [references/compare-by-hash.md](references/compare-by-hash.md) |
 
-`skey run` passes the command's exit status through and redacts any secret in its stdout and stderr itself, **even when the command fails**. Claude Code skips the redaction hook for any other command that exits non-zero, so a secret such a command prints reaches you unredacted: run commands that handle a secret through `skey run`.
+`skey run` passes the command's exit status through and redacts any secret in its stdout and stderr itself, **even when the command fails**. Claude Code skips the redaction hook for any other command that exits non-zero, so a secret such a command prints reaches you unredacted: run commands that handle a secret through `skey run`. (An optional module may redact a failed Bash call too, but do not rely on it.)
 
 If a needed name is missing, tell the user the exact `skey add <name>` command to run, then continue once they confirm.
 
