@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.10.1] - 2026-12-07
+
+A quoted password assignment is now masked in tool output.
+
+### Fixed
+- `export DB_PASSWORD="x"` and `PGPASSWORD='x' psql` came back unmasked: the `password_assignment` value stops at a quote, so a quoted value never matched. Two new output-tier kinds, `password_quoted` (double quotes, backslash escapes allowed) and `password_squoted` (single quotes, no escapes, as in a shell), mask the value between the quotes (it may hold spaces, `;&,`, the other quote character and an escaped quote).
+
+### Why
+Found by the automated security review after 3.10.0. Output of `cat`, `env` or a Dockerfile quotes values as often as not.
+
+### Gotchas
+- The quoted value is bounded at 200 characters, so a line of unclosed quotes stays linear; a longer quoted password is not matched.
+- A quoted stand-in (`"$DB_PASS"`, `"${X}"`, `"changeme"`) is still left alone. Not changed: `DB_PASSWORD=$K9X2LMQ7RT8WZP3N` (an all-capitals name with digits counts as a variable) stays unmasked; see the stand-in learning.
+
 ## [3.10.0] - 2026-12-07
 
 Many more secrets that were never stored are recognised, in two tiers.

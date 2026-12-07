@@ -158,6 +158,14 @@ OUTPUT_PATTERNS = {
     # DB_PASSWORD=x, PGPASSWORD=x, ?password=x, &pwd=x
     "password_assignment": r"(?i:(?<![^\s;&?,])-{0,2}(?:[a-z0-9._-]{0,60}[_.-]|pg)?(?:password|passwd)=)"
                            r"(?P<secret>[^\s\"'&;,]{3,})",
+    # The quoted form of the same: DB_PASSWORD="x y", PGPASSWORD='x'. The value may hold spaces, `;&,` and the other
+    # quote character. A double-quoted value takes a backslash escape as a unit (`\\"` does not end it); a
+    # single-quoted one has no escapes (a shell reads `'ab\\'` as ending at the second quote). Each is bounded at 200
+    # units so a line of unclosed quotes cannot make the scan quadratic.
+    "password_quoted": r"(?i:(?<![^\s;&?,])-{0,2}(?:[a-z0-9._-]{0,60}[_.-]|pg)?(?:password|passwd)=)"
+                       r"\"(?P<secret>(?:\\.|[^\n\"\\]){3,200})\"",
+    "password_squoted": r"(?i:(?<![^\s;&?,])-{0,2}(?:[a-z0-9._-]{0,60}[_.-]|pg)?(?:password|passwd)=)"
+                        r"'(?P<secret>[^\n']{3,200})'",
     "pwd_param": r"[;&?](?i:pwd)=(?P<secret>[^\s\"'&;,]{3,})",
     "auth_bearer": r"\b[Bb]earer[ \t]+(?=[A-Za-z0-9._~+/=-]{0,500}[0-9])(?=[A-Za-z0-9._~+/=-]{0,500}[A-Za-z])"
                    r"(?P<secret>[A-Za-z0-9._~+/=-]{16,})",
@@ -184,7 +192,7 @@ OUTPUT_PATTERNS = {
     "asana": r"(?<![0-9])[0-9]/[0-9]{8,30}(?:/[0-9]{8,30})?:[0-9a-f]{32}",
     "launchdarkly_sdk": _word("sdk-", _UUID + r"(?![\w-])", tail=False),
 }
-HINTS.update({"password_assignment": "pass", "pwd_param": "pwd=", "auth_basic": "authorization", "cli_userpass": "-u",
+HINTS.update({"password_assignment": "pass", "password_quoted": "pass", "password_squoted": "pass", "pwd_param": "pwd=", "auth_basic": "authorization", "cli_userpass": "-u",
               "url_password": "://", "url_token": "://", "url_param": "=", "auth_bearer": "earer",
               "docker_auth": "auth", "stripe_test": "k_test_", "auth_basic_value": "asic", "twilio_sk": "SK", "twilio_auth": "AC", "klaviyo": "pk_", "resend": "re_",
               "airtable": "pat", "databricks": "dapi", "mailchimp": "-us", "deepl": ":fx",
@@ -192,7 +200,7 @@ HINTS.update({"password_assignment": "pass", "pwd_param": "pwd=", "auth_basic": 
 _COMPILED_OUTPUT = {kind: re.compile(rx) for kind, rx in OUTPUT_PATTERNS.items()}
 
 # Kinds whose regex ignores case: their hint is lower case and is looked for in the lower-cased text.
-_CASE_BLIND = {"password_assignment", "pwd_param", "auth_basic", "cli_userpass"}
+_CASE_BLIND = {"password_assignment", "password_quoted", "password_squoted", "pwd_param", "auth_basic", "cli_userpass"}
 
 
 def _hinted(kind, text, cache):

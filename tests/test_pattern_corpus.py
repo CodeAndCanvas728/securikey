@@ -102,6 +102,8 @@ _escaped = "glp" + "at-" + B(24)
 hide("gitlab", "line1\\n" + _escaped, _escaped)
 
 # Ordinary text that holds one of the prefixes but is not a key.
+keep("quoted variable", 'export DB_PASSWORD="$DB_PASS" APP_PASSWORD="${PG_SECRET}"')
+keep("quoted placeholder word", 'PASSWORD="changeme"')
 keep("npm config var", "export npm_config_cache=/tmp/npm npm_config_loglevel=silent")
 keep("hf hub function", "from huggingface_hub import hf_hub_download, hf_api")
 keep("gl word", "the global glpat-less setup and glrt notes")
@@ -147,6 +149,14 @@ for kind, text, secret in [
     ("url_token", "(https://" + B(40) + "@db)", B(40)),
     ("url_token", "https://" + B(300) + "@h/x", B(300)),
     ("azure_client_secret", "secret Ab18Q~" + B(150), "Ab18Q~" + B(150)),
+    ("password_quoted", 'export DB_PASSWORD="%s"' % _pw, _pw),
+    ("password_squoted", "PGPASSWORD='%s' psql -h db" % _pw, _pw),
+    ("password_squoted", "PGPASSWORD='Hunter2!\\' psql -h db", "Hunter2!\\"),
+    ("password_quoted", 'DB_PASSWORD="abc%s\\\\"' % _pw, "abc" + _pw + "\\\\"),
+    ("password_quoted", 'DB_PASSWORD="two words; and-%s"' % _pw, "two words; and-" + _pw),
+    ("password_quoted", 'export DB_PASSWORD="it\'s-%s"' % _pw, "it's-" + _pw),
+    ("password_squoted", "PGPASSWORD='pa\"ss-%s' psql" % _pw, 'pa"ss-' + _pw),
+    ("password_quoted", 'DB_PASSWORD="it\\"s-%s"' % _pw, 'it\\"s-' + _pw),
     ("auth_basic", "Authorization: Basic " + "dXNlcjpw" * 100, "dXNlcjpw" * 100),
     ("auth_bearer", "Authorization: Bearer " + B(600), B(600)),
     ("auth_basic", "Authorization: Basic " + "dXNlcjpw" * 600, "dXNlcjpw" * 600),
