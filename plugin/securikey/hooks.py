@@ -805,6 +805,34 @@ def _unsafe_names(text):
     return [name for name in _env_names(text) if not SAFE_ENV_RE.fullmatch(name)]
 
 
+# An `@` that starts a word. What may come before it is what Claude Code's own path matcher accepts (space,
+# an opening bracket, a quote, `=`, `,`, `;`), found in its binary on 2026-12-07. The `@` of an address
+# (`me@prod.env`) follows a letter, so it never starts a mention.
+_AT_START_RE = re.compile(r'''(?:^|(?<=[\s(\[{<`"'=,;]))@''')
+# What can follow it: a double- or single-quoted path, or a run of other non-space characters (after an
+# optional quote that was never closed). Every `@` is judged under all three readings on its own, so a
+# quoted reading can never hide an `@` inside it (`"@" and @.env and "x"`). Each reading stops at a quote
+# or a newline, so a scan never re-reads a long tail from each `@`: it stays linear.
+_AT_READINGS = (re.compile(r'"([^"\n]*)"'), re.compile(r"'([^'\n]*)'"), re.compile(r'''["']?([^\s"']+)'''))
+# What Claude Code strips from a mentioned path before it opens it: a `:line` or `:line:col` suffix, then
+# trailing punctuation.
+_MENTION_TAIL_RE = re.compile(r"(?::[0-9]{1,9}){0,2}[.,:;!?)\]}>]*$")
+
+
+def _mentioned_dotenv(prompt):
+    """The dotenv file names (not example files) the prompt @-mentions, in order, once each."""
+    names = []
+    for start in _AT_START_RE.finditer(prompt):
+        for reading in _AT_READINGS:
+            match = reading.match(prompt, start.end())
+            if not match:
+                continue
+            name = _MENTION_TAIL_RE.sub("", re.split(r"[/\\]", match.group(1))[-1])
+            if DOTENV_NAME_RE.match(name) and not SAFE_ENV_RE.fullmatch(name) and name not in names:
+                names.append(name)
+    return names
+
+
 # What a mention is: one simple command whose text only names a file. Anything else that names a dotenv file
 # is denied, because a name in a call of several commands, a nested shell or a substitution can be made to
 # open the file by something else in the same call, and every attempt to prove otherwise was bypassed.
@@ -1268,6 +1296,12 @@ def user_prompt_submit(event, secrets):
     prompt = event.get("prompt")
     if not isinstance(prompt, str):
         prompt = ""
+    mentioned = _mentioned_dotenv(prompt)
+    if mentioned:
+        return {"decision": "block",
+                "reason": "securikey: your prompt attaches %s, which would send the file's contents to the model. "
+                          "Move its values to the keychain with `skey import` and use `skey run`."
+                          % ", ".join("`%s`" % name for name in mentioned)}
     found = find(prompt, known=_known_for(secrets, prompt))
     if not found:
         return None

@@ -722,6 +722,31 @@ class PromptTest(unittest.TestCase):
         self.assertIsNone(hooks.handle("prompt", {"session_id": "396af541-9e08-45d2-a870-3f8162901d4a",
                                                   "cwd": CWD, "prompt": "fix the login bug"}, STORE))
 
+    def test_an_at_mention_of_a_dotenv_file_is_blocked(self):
+        for p in ["@.env what is in it", "see @sub/.env.local", 'read @"my dir/.env"', "@./prod.env", "(@.envrc)",
+                  "and @.env.", 'read "@/home/u/app/.env"', "key=@~/app/.env", "@'/home/u/app/.env'",
+                  "@.env:3", "@/app/.env:12:4", 'compare "@" and @.env and "x"', "@'x and @.env 'y", 'say "@a" then @.env', '"@x @.env',
+                  "@\"/home/u/app/.env", "see @.env, ok", "[@.env]", "x,@.env"]:
+            out = hooks.handle("prompt", {"prompt": p}, STORE)
+            self.assertEqual(out["decision"], "block", p)
+            self.assertIn("skey import", out["reason"])
+
+    def test_text_that_is_not_a_dotenv_mention_passes(self):
+        for p in ["@.env.example", "use process.env.X", "mail ops@example.com", "mail me@prod.env", "@.env.example:3", "@.environment",
+                  "the .env file is ignored"]:
+            self.assertIsNone(hooks.handle("prompt", {"session_id": "396af541-9e08-45d2-a870-3f8162901d4a",
+                                                      "cwd": CWD, "prompt": p}, STORE), p)
+
+    def test_the_mention_names_the_file_once_and_not_its_contents(self):
+        out = hooks.handle("prompt", {"prompt": "@.env and @.env again"}, STORE)
+        self.assertEqual(out["reason"].count("`.env`"), 1)
+
+    def test_the_mention_scan_is_linear(self):
+        for text in ["@" + "./" * 50000, "@" * 100000, "@." * 50000, '@"' + "a/" * 50000, "@'" * 50000, "@.env" + ":1" * 50000, '"@ ' * 50000, "@\" " * 50000, " @\"" + "@x " * 50000, " @'" + "a" * 100000]:
+            start = time.perf_counter()
+            hooks._mentioned_dotenv(text)
+            self.assertLess(time.perf_counter() - start, 0.5)
+
 
 class KeychainDownTest(unittest.TestCase):
     def test_unreadable_keychain_degrades_to_patterns_and_says_so(self):

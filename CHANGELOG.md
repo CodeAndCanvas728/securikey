@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.8.0] - 2026-12-07
+
+A prompt that @-mentions a dotenv file is blocked before it is sent.
+
+### Added
+- `UserPromptSubmit` (and the Vibe, Pi and OpenCode prompt hooks, which share the handler) blocks a prompt with an `@` mention of a dotenv file, such as `@.env`, `@sub/.env.local` or `@"my dir/.env"`. The message names the file once, never its contents, and points to `skey import` and `skey run`. Example files (`.env.example`), `process.env`, `.environment` and an address such as `me@prod.env` pass.
+
+### Why
+Claude Code attaches the file an `@` mention names, so its content reaches the model with no tool call, and neither the pre-tool name guard nor the output redaction sees it. Checked on 2026-12-07: a `claude -p` session given `@.env` answered the exact length of a fake value in it, and the plugin did not block the prompt. The idea comes from the secret-box mod's prompt guard.
+
+### Gotchas
+- Only text is judged. An attachment made through a file picker that leaves no `@` text in the prompt is not seen (untested whether such a prompt reaches the hook at all). A mention of a symlink or a file with another name that holds secrets is not seen either: this is a name check like the tool guard.
+- The `@` may follow the characters Claude Code's own path matcher accepts (space, a bracket, a quote, `=`, `,`, `;`), a path may be single-quoted, and a `:line` or `:line:col` suffix is ignored (`@.env:3` is blocked). Found by the pre-PR review, which read the matcher in the installed Claude Code binary. Not covered: a path with an escaped space (`@my\ dir/.env`), unverified for prompts; and `@cypress.env.json`-style names, which the shared name rule blocks.
+- Every `@` is judged on its own under each reading (double-quoted, single-quoted, bare), so a quoted mention cannot hide a later one (`"@" and @.env and "x"`). Found by the post-commit security review.
+- The scan is linear (no backtracking on a long run of `@` or quotes); `test_the_mention_scan_is_linear` pins it.
+
 ## [3.7.1] - 2026-11-23
 
 Docs only: the README now describes what 3.6.0 and 3.7.0 changed. No code change.

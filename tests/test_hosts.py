@@ -206,6 +206,11 @@ class PromptTest(unittest.TestCase):
         self.assertEqual(run("pi", "prompt", {"text": "use " + SECRET, "cwd": CWD})["action"], "block")
         self.assertEqual(run("opencode", "prompt", {"text": "use " + SECRET, "cwd": CWD})["action"], "block")
 
+    def test_a_prompt_that_attaches_a_dotenv_file_is_blocked(self):
+        self.assertEqual(run("vibe", "prompt", {"prompt": "look at @.env", "cwd": CWD})["decision"], "deny")
+        self.assertEqual(run("pi", "prompt", {"text": "look at @.env", "cwd": CWD})["action"], "block")
+        self.assertEqual(run("opencode", "prompt", {"text": "look at @.env", "cwd": CWD})["action"], "block")
+
     def test_a_clean_prompt_passes(self):
         self.assertIsNone(run("vibe", "prompt", {"prompt": "hello", "cwd": CWD}))
         self.assertEqual(run("pi", "prompt", {"text": "hello", "cwd": CWD}), {"action": "allow"})
