@@ -37,13 +37,14 @@ Needs [`uv`](https://docs.astral.sh/uv/) and Claude Code 2.1.295 or later. macOS
 | The agent puts a secret in a tool call (command, file edit, MCP call) | `PreToolUse` denies the call and names the secret, never its value |
 | A tool call that **succeeds** prints a secret | `PostToolUse` replaces the output with a redacted copy before the model sees it |
 | A command started with `skey run` prints a secret, **even if it fails** (when its output is piped, as an agent's is; at a terminal it is not filtered) | `skey run` redacts its child's stdout and stderr itself and keeps the exit status |
+| A tool call prints a password in a URL, a flag or an auth header that you never stored | `PostToolUse` and `skey run` mask it in the output. A value with a name or a position counts, a bare unknown token does not; the prompt and tool-call checks do not use this tier, so it never refuses a command |
 | You @-mention a dotenv file in a prompt | `UserPromptSubmit` blocks it before it is sent, because Claude Code would attach the raw file |
 | The agent tries to read a dotenv file | Blocked; `skey import` moves the values into the keychain and leaves `securikey:<name>` references |
 | A command needs the secret | `skey run` injects it into that one child process's environment |
 
 The table uses Claude Code's hook names. In Vibe, Pi and OpenCode the same rows hold through that harness's own hooks (listed [below](#other-harnesses-vibe-pi-opencode)).
 
-Detection is exact for stored secrets (including their base64 and URL-encoded forms, so no false positives) and pattern-based for common provider formats you haven't stored yet (GitHub, Anthropic, OpenAI, AWS, Slack, Stripe, Google, JWT, private keys: `skey patterns`).
+Detection is exact for stored secrets (including their base64 and URL-encoded forms, so no false positives) and pattern-based for provider formats you haven't stored yet (GitHub, Anthropic, OpenAI, AWS, Slack, Stripe, Google, JWT, private keys and about forty more: `skey patterns`). A second tier, which only masks tool output, covers a password in a URL (`user:pw@host`), in a flag (`--password x`, `curl -u user:pw`) or in an assignment (`DB_PASSWORD=x`), a `Bearer` or `Basic` header, and a few vendor keys too weak to refuse a command on.
 
 ### Known gap: a failing command
 

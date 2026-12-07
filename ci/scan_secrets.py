@@ -4,9 +4,17 @@ Every file is scanned, the tests included: a real secret pasted into a test whil
 leak. The fakes in the tests are assembled from parts, so the files themselves do not hold a string
 these patterns match. Run from the repository root: `python3 ci/scan_secrets.py`.
 """
+import importlib.util
 import pathlib
 import re
 import sys
+
+# The shared token patterns come from the redactor itself (loaded by path: it needs only the standard
+# library), so the scan and the redactor cannot drift apart. The list below stays too, and is wider in places.
+_spec = importlib.util.spec_from_file_location(
+    "_securikey_redact", pathlib.Path(__file__).resolve().parent.parent / "plugin" / "securikey" / "redact.py")
+_redact = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_redact)
 
 PATTERNS = [
     r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})",
@@ -18,7 +26,7 @@ PATTERNS = [
     r"\bAIza[A-Za-z0-9_-]{35}\b",
     r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
     r"-----BEGIN +(?:[A-Z0-9]+ +)*PRIVATE +KEY(?: +BLOCK)? *-----",  # keep in step with redact.PEM_HEADER
-]
+] + list(_redact.PATTERNS.values())
 CHUNK = 1 << 20
 OVERLAP = 4096
 

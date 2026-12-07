@@ -34,6 +34,14 @@ def split(data, size):
 
 
 class StreamFilterTest(unittest.TestCase):
+    def test_an_unstored_connection_password_is_masked_whatever_the_read_size(self):
+        data = b"connecting to postgres://app:hunter2-Xq9@db.internal/main now\nexport DB_PASSWORD=hunter2-Xq9\nok\n"
+        for size in (1, 3, 7, 64, len(data)):
+            text = filtered(split(data, size), known=known_forms({}))
+            self.assertNotIn("hunter2", text, size)
+            self.assertIn("postgres://app:[redacted:url_password]@db.internal/main now\n", text, size)
+            self.assertIn("export DB_PASSWORD=[redacted:password_assignment]\nok\n", text, size)
+
     def test_a_value_split_across_reads_is_still_redacted(self):
         data = ("line one\nAuthorization: Bearer %s\nline three %s\n" % (SECRET, GH)).encode()
         for size in (1, 2, 3, 5, 7, 11, 64, len(data)):

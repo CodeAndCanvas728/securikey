@@ -1,5 +1,29 @@
 # Changelog
 
+## [3.10.0] - 2026-12-07
+
+Many more secrets that were never stored are recognised, in two tiers.
+
+### Added
+- **About 45 more exact provider formats** join the token patterns (GitLab, npm, SendGrid, Slack app and webhook, Discord webhook, Hugging Face, PyPI, Sentry, Pinecone, Heroku, Docker Hub, Figma, Supabase, Atlassian, Mapbox, Telegram, age keys, New Relic, Dynatrace, HubSpot, Linear, Shippo, Braintree and more; `skey patterns` lists them all). They act everywhere a token pattern acts: a prompt that holds one is blocked, a tool call that holds one is refused, and output is redacted. `slack` now covers `xoxe-`. Stripe `sk_test_` keys are masked in output only, never refused, because documentation quotes them; `pi_..._secret_...` client secrets refuse like any shared format (Stripe says not to log them).
+- **An output-only tier** (`OUTPUT_PATTERNS` in `redact.py`) masks, in tool output only: a password in a connection string, a token as the user part of a URL, a credential in a query string, `--password x`, `--api-key=x`, `curl -u user:pw`, `mysql -pPW`, `DB_PASSWORD=x`, `Bearer` and `Basic` headers, and vendor shapes that are too weak to refuse a command on. Only the value is replaced (`postgres://app:[redacted:url_password]@db`). A value that is, as a whole, a variable, a template, a placeholder or an already redacted tag is left alone; one that merely starts with `$` or is written in capitals is masked.
+- `skey patterns` prints the two tiers under their own headings.
+- `tests/test_pattern_corpus.py`: a hide/keep table. Every hide row must be masked and every keep row must come back unchanged; every pattern is timed on 100 KB of its prefix and of repeated tokens.
+
+### Why
+Nine provider patterns missed most providers, and every password with no vendor prefix. The shapes are adapted from secret-box (MIT, ray-amjad/claude-code-mods). Loose shapes are output-only on purpose: a false match there hides a word, while in a prompt or tool call it would refuse an ordinary command.
+
+### Gotchas
+- A regex of the output tier hides a word from the model. If a later Edit copies `[redacted:...]` back into a file, the file holds the placeholder: re-read it first. The keep rows in the corpus are what hold false matches down; add one when you meet a new one.
+- Python's lookbehind must be fixed width, so a prefix with alternatives of unequal length is a list of fixed-width heads (`_word` in `redact.py`). The prefix is written first and the boundary checked behind it: with the boundary first the engine tried every position, and `find` took 2.7 times as long on 1 MB; now it takes 1.3 times as long (0.071 s to 0.091 s).
+- A kind with a hint (`HINTS`) is skipped when the text lacks the hint. A kind that ignores case has a lower-case hint and is listed in `_CASE_BLIND`.
+- `ci/scan_secrets.py` now also loads the patterns from `redact.py` by path, so a new shared pattern is scanned for without a second copy.
+- A Kubernetes bootstrap token is not matched (too common in host names).
+- A connection-string host may hold `_` (compose service names) or be a bracketed IPv6 address; the password is masked then too. A connection-string password is bounded at 200 characters (a longer one is not matched) and runs to the last `@` of its URL token; the URL may be followed by `)`, `,`, `;`, `!` or the end of the text, not only `/`. The other output-tier values run to their end, however long.
+- `skey request` refuses a reason that holds a stored value or a shared-tier token. An output-tier match is masked in the reason before it is filed, so ordinary prose about `--token` is filed and no password reaches the file.
+- A hint check lower-cases a text once per scan, not once per case-blind kind; `test_a_megabyte_is_not_much_slower_than_with_the_original_nine_patterns` pins the cost relative to the old nine patterns (measured on a sample that holds password flags: `find` 1.3x, `redact` about 2.6x; the lower-casing itself is about 1 ms per MB, the cost is the patterns that run).
+- A `Basic` value that starts its own string is masked, so a header under its own key in a structured result is covered.
+
 ## [3.9.0] - 2026-12-07
 
 An optional Claude Code module: failed Bash calls are redacted, and an agent can ask for a secret through a masked box. The Python plugin hooks stay the guarantee; the module does nothing where Claude Code has no hooks-module API.

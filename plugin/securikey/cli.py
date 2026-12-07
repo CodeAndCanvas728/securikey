@@ -32,7 +32,7 @@ import time
 
 from securikey import approvals, audit, doctor, harnesses, hooks, hosts, migrate, paperclip, runfilter
 from securikey.dotenv import LEGACY_REF_PREFIX, REF_PREFIX, is_ref, parse_dotenv, parse_ref, secret_like
-from securikey.redact import MIN_SECRET_LEN, PATTERNS, known_forms, redact
+from securikey.redact import MIN_SECRET_LEN, OUTPUT_PATTERNS, PATTERNS, find, known_forms, redact
 from securikey.store import (LEGACY_SERVICE, KeychainStore, VaultError, check_name, config_names, is_headless,
                              value_mark)
 
@@ -585,9 +585,11 @@ def cmd_request(args, store):
     elif options["only"] and any(n.strip() not in stored for n in options["only"].split(",")):
         # Not echoed: a name that is not in the keychain may be a pasted value.
         raise VaultError("--only names a secret that is not in the keychain")
-    if args.reason and redact(args.reason, stored)[1]:
+    if args.reason and find(args.reason, stored):
         raise VaultError("the reason contains a secret; say why in words")
-    entry, created = approvals.add(store.service, args.op, name, options, args.reason or "")
+    # A reason is filed as written unless an output-tier pattern finds a value in it: that is masked first.
+    reason = redact(args.reason, stored)[0] if args.reason else ""
+    entry, created = approvals.add(store.service, args.op, name, options, reason)
     print("%s %s: %s. The user answers it from their own terminal with `skey approve`; carry on with other "
           "work, and `skey pending` shows what became of it." % ("queued" if created else "already queued",
                                                                     entry["id"], _describe(entry, short=True)))
@@ -792,11 +794,18 @@ def parser():
     return p
 
 
+def _print_patterns():
+    print("shared (block a prompt or tool call, and redact output):")
+    print("\n".join("  " + kind for kind in sorted(PATTERNS)))
+    print("output only (redact output, never block):")
+    print("\n".join("  " + kind for kind in sorted(OUTPUT_PATTERNS)))
+
+
 COMMANDS = {"add": cmd_add, "gen": cmd_gen, "request": cmd_request, "pending": cmd_pending,
             "approve": cmd_approve, "config": cmd_config, "list": cmd_list, "rm": cmd_rm, "run": cmd_run, "import": cmd_import,
             "hook": cmd_hook, "setup": cmd_setup, "warm": cmd_warm, "migrate": cmd_migrate, "sync": cmd_sync,
             "rotate": cmd_rotate, "doctor": cmd_doctor,
-            "patterns": lambda a, s: print("\n".join(sorted(PATTERNS)))}
+            "patterns": lambda a, s: _print_patterns()}
 
 
 # Commands that point at `skey migrate` when the new store is empty and the old one is not. Not the

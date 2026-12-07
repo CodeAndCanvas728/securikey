@@ -128,6 +128,23 @@ class UntrustedTextTest(ApprovalCase):
         self.assertNotIn(pasted, out + err)
         self.assertEqual(approvals.load(self.service), [])
 
+    def test_a_reason_that_holds_a_provider_token_is_refused(self):
+        token = "gh" + "p_" + "a1B2c3D4e5" * 4
+        code, out, err = self.request("rotate", "api_key", "--reason", "leaked " + token)
+        self.assertEqual(code, 1)
+        self.assertIn("contains a secret", err)
+        self.assertNotIn(token, out + err)
+
+    def test_a_reason_that_only_talks_about_a_flag_is_filed(self):
+        # The output-only tier masks output; it must not refuse ordinary prose here.
+        code, out, err = self.request("rotate", "api_key", "--reason", "the --token option was wrong")
+        self.assertEqual(code, 0, err)
+
+    def test_an_output_tier_password_in_a_reason_is_masked_in_the_file(self):
+        code, out, err = self.request("rotate", "api_key", "--reason", "ran mysql --password hunter2" + "-Xq9 by hand")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Xq9", approvals.path(self.service).read_text())
+
     def test_a_reason_that_holds_a_stored_value_is_refused(self):
         code, out, err = self.request("rotate", "api_key", "--reason", "it is " + OLD)
         self.assertEqual(code, 1)

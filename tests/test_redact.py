@@ -3,7 +3,9 @@ import re
 import time
 import unittest
 import urllib.parse
+from unittest import mock
 
+from securikey import redact as redact_mod
 from securikey.redact import PEM_RE, _signature, find, known_forms, redact, redact_obj
 
 # The fakes below are assembled from parts, so that the file itself does not
@@ -198,8 +200,8 @@ class CountingText(str):
     searches = 0
 
     def __contains__(self, item):
-        if len(item) == 1:
-            return str.__contains__(self, item)  # the signature check, not a search
+        if len(item) == 1 or item in redact_mod.HINTS.values():
+            return str.__contains__(self, item)  # the signature check or a pattern's hint, not a search
         CountingText.searches += 1
         return str.__contains__(self, item)
 
@@ -236,6 +238,71 @@ class SignatureFilterTest(unittest.TestCase):
         self.assertEqual(known.signatures[self.VALUE], "-")
         self.assertEqual(_signature("abcdefghijklmno"), "a")  # nothing rare in it
         self.assertEqual(_signature("abc123def"), "1")  # a digit before a letter
+
+
+class TierTest(unittest.TestCase):
+    """Two tiers: PATTERNS act everywhere (find), OUTPUT_PATTERNS only mask output (redact)."""
+
+    STUB = {"stub": re.compile(r"hunter-pw=(?P<secret>[a-z]{6,12})")}
+
+    def test_an_output_only_pattern_masks_in_redact_but_is_not_found(self):
+        with mock.patch.dict(redact_mod._COMPILED_OUTPUT, self.STUB):
+            text = "login hunter-pw=abcdefgh ok"
+            self.assertEqual(find(text, {}), [])
+            self.assertEqual(redact(text, {}), ("login hunter-pw=[redacted:stub] ok", ["stub"]))
+
+    def test_without_a_secret_group_the_whole_match_is_replaced(self):
+        with mock.patch.dict(redact_mod._COMPILED_OUTPUT, {"stub": re.compile(r"whole-[a-z]{6}")}):
+            self.assertEqual(redact("a whole-abcdef b", {}), ("a [redacted:stub] b", ["stub"]))
+
+    def test_a_stand_in_value_is_left_and_not_labelled(self):
+        with mock.patch.dict(redact_mod._COMPILED_OUTPUT, {"stub": re.compile(r"pw=(?P<secret>\S{3,40})")}):
+            for stand_in in ("$DB_PASS", "${X}", "<secret>", "%(pw)s", "*****", "xxxxxx", "changeme",
+                             "[securikey:db]", "[redacted:stub]", "${X:-dflt}", "{{pw}}", "$db_pass"):
+                self.assertEqual(redact("pw=" + stand_in, {}), ("pw=" + stand_in, []), stand_in)
+
+    def test_a_value_that_only_starts_like_a_stand_in_is_masked(self):
+        with mock.patch.dict(redact_mod._COMPILED_OUTPUT, {"stub": re.compile(r"pw=(?P<secret>\S{3,40})")}):
+            for real in ("*S3cr3t-Xq9", "%2Bab12cd34", "$ecr3t-Xq9z", "UPPER_CASE_SECRET", "<p@ss>word", "$Pr0dSecret99", "$(Xq9secret1234", "$(cat", "$(cmd)", "`abc123secretvalue", "`cmd`", "x" * 2 + "yz"):
+                self.assertEqual(redact("pw=" + real, {}), ("pw=[redacted:stub]", ["stub"]), real)
+
+    def test_a_header_under_its_own_key_is_masked_in_a_structured_result(self):
+        value = {"headers": {"Authorization": "Basic dXNlcjpwYXNzd29yZA==", "Accept": "text/html"}}
+        out, labels = redact_obj(value, {})
+        self.assertEqual(out["headers"], {"Authorization": "Basic [redacted:auth_basic_value]", "Accept": "text/html"})
+        self.assertEqual(labels, ["auth_basic_value"])
+
+    def test_the_lower_cased_copy_is_made_once_per_text(self):
+        text = "x" * 1000
+        with mock.patch.object(redact_mod, "HINTS", {"a": "zz", "b": "yy", "c": "xx"}), \
+                mock.patch.object(redact_mod, "_CASE_BLIND", {"a", "b", "c"}):
+            cache = {}
+            for kind in ("a", "b", "c"):
+                redact_mod._hinted(kind, text, cache)
+            self.assertIs(cache["text"], text)
+            first = cache["lower"]
+            redact_mod._hinted("a", text, cache)
+            self.assertIs(cache["lower"], first)
+
+    def test_patterns_false_leaves_the_output_tier_off_too(self):
+        with mock.patch.dict(redact_mod._COMPILED_OUTPUT, self.STUB):
+            self.assertEqual(redact("hunter-pw=abcdefgh", {}, patterns=False), ("hunter-pw=abcdefgh", []))
+
+    def test_a_pattern_whose_hint_is_absent_is_not_run(self):
+        rx = mock.MagicMock()
+        with mock.patch.dict(redact_mod._COMPILED_OUTPUT, {"stub": rx}), \
+                mock.patch.dict(redact_mod.HINTS, {"stub": "needle-"}):
+            redact("nothing to see", {})
+            self.assertEqual(rx.mock_calls, [])
+        shared = mock.MagicMock()
+        with mock.patch.dict(redact_mod._COMPILED, {"stub": shared}), \
+                mock.patch.dict(redact_mod.HINTS, {"stub": "needle-"}):
+            find("nothing to see", {})
+            self.assertEqual(shared.mock_calls, [])
+
+    def test_every_hint_is_in_a_known_kind(self):
+        known = set(redact_mod.PATTERNS) | set(redact_mod.OUTPUT_PATTERNS)
+        self.assertLessEqual(set(redact_mod.HINTS), known)
 
 
 if __name__ == "__main__":

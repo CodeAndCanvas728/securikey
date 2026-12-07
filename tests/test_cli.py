@@ -305,5 +305,15 @@ class HookTest(unittest.TestCase):
         self.assertIn("no hook event", err.getvalue())
 
 
+class PatternsCommandTest(unittest.TestCase):
+    def test_patterns_lists_the_shared_and_the_output_only_tier(self):
+        code, out, _ = run_cli(["patterns"], MemoryStore())
+        self.assertEqual(code, 0)
+        self.assertIn("shared", out)
+        self.assertIn("output only", out)
+        self.assertLess(out.index("shared"), out.index("github"))
+        self.assertLess(out.index("github"), out.index("output only"))
+
+
 if __name__ == "__main__":
     unittest.main()
