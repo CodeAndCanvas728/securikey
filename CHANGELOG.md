@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.10.2] - 2026-12-08
+
+The failed-Bash hook of the optional Claude Code module fails closed.
+
+### Fixed
+- The catch handler of the failed-Bash hook (`plugin/hooks/register.jsx`) ran the call again with `next(e)` whenever `next.called` was falsy, and passed its raw output on. It now always refuses with the withheld message (`failedCallError` in `failed-call.js`) and never calls `next`.
+
+### Why
+Found by the automated security review after 3.10.0 (MEDIUM). `next.called` came from another mod's pattern and was never checked in the mods API; if it was unset, an error after the command ran could re-run it and hand the model unredacted output, the leak the module exists to close.
+
+### Gotchas
+- Not checked live: the error path cannot be triggered on demand; the node test covers the handler. The `ui.close` catch still re-calls `next(e)`; that is a double close, not a leak, and was left alone.
+
 ## [3.10.1] - 2026-12-07
 
 A quoted password assignment is now masked in tool output.

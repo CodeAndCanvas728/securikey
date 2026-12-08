@@ -9,6 +9,12 @@ import { WITHHELD, redactionEvent, redactedFrom } from './modlogic.js'
 
 const TIMEOUT_MS = 10000
 
+// The catch of the Bash hook: an error that got past failedCallHook means the output was not checked, so the
+// call is refused. It never calls next, so it cannot run the command a second time and pass on its raw output.
+export function failedCallError() {
+  return { deny: WITHHELD }
+}
+
 // e, next: the tool.call event and its continuation. deps.run(argv, { stdin, timeoutMs }) resolves
 // { exitCode, stdout } and rejects on a spawn failure or timeout; deps.skey is the argv prefix of skey, deps.cwd the session's folder (a value or an async function, read inside the try so a failure withholds).
 export async function failedCallHook(e, next, deps) {

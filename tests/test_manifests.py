@@ -70,6 +70,13 @@ class HooksManifestTest(unittest.TestCase):
         self.assertEqual(manifest["modules"], ["./register.jsx"])
         self.assertTrue((PLUGIN / "hooks" / "register.jsx").is_file())
 
+    def test_the_failed_bash_hook_catch_never_runs_the_call_again(self):
+        # The catch of the Bash hook must be the refusing handler, never one that calls next (a second run
+        # would pass the raw output on). The handler itself is tested in tests/mod/failed-call.test.mjs.
+        source = (PLUGIN / "hooks" / "register.jsx").read_text()
+        self.assertIn("}).catch(failedCallError)", source)
+        self.assertNotIn("next.called", source)
+
     def test_the_input_and_prompt_hooks_fail_closed(self):
         hooks = load(PLUGIN / "hooks" / "hooks.json")["hooks"]
         for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit"):

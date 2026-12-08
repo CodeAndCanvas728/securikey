@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { failedCallHook } from '../../plugin/hooks/failed-call.js'
+import { failedCallHook, failedCallError } from '../../plugin/hooks/failed-call.js'
 import { WITHHELD, redactionEvent } from '../../plugin/hooks/modlogic.js'
 
 const SKEY = ['uv', 'run', '--quiet', '--script', '/p/bin/skey']
@@ -95,4 +95,15 @@ test('a refusal from beneath is returned untouched', async () => {
   const r = { deny: 'no' }
   const s = setup(r, async () => { throw new Error('must not run') })
   assert.equal(await failedCallHook({}, s.next, s.deps), r)
+})
+
+test('the catch handler refuses and never runs the call again', async () => {
+  // A next that would run the Bash command a second time and hand back its raw output; `called` is the
+  // unverified field the old handler relied on.
+  let ran = 0
+  const next = Object.assign(async () => { ran++; return { result: 'raw', text: 'raw' } }, { called: false })
+  assert.deepEqual(await failedCallError({}, {}, next), WITHHELD_RESULT)
+  next.called = true
+  assert.deepEqual(await failedCallError({}, {}, next), WITHHELD_RESULT)
+  assert.equal(ran, 0)
 })

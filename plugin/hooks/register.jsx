@@ -6,9 +6,9 @@
 // The logic is in modlogic.js, failed-call.js and request-secret.js (node tests); this file only wires
 // them to the mods API and draws the pane.
 
-import { failedCallHook } from './failed-call.js'
+import { failedCallHook, failedCallError } from './failed-call.js'
 import { requestSecret } from './request-secret.js'
-import { WITHHELD, cleanReason, holdTyped } from './modlogic.js'
+import { cleanReason, holdTyped } from './modlogic.js'
 
 const TOOL = 'mcp__securikey__request_secret'
 const PANE = 'securikey-box'
@@ -84,7 +84,7 @@ export function register(on) {
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const run = (argv, opts) => $.process.run(argv, { stdin: opts.stdin, timeoutMs: opts.timeoutMs })
     return failedCallHook(e, next, { run, skey: skeyOf($.plugin.root), cwd: () => $.session.cwd() })
-  }).catch(async ($, e, next) => (next.called ? { deny: WITHHELD } : next(e)))
+  }).catch(failedCallError)
 
   // 2. The masked box.
   on('tool.call', { tool: TOOL }, async ($, e, next) => {
