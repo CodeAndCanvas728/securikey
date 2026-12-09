@@ -90,6 +90,31 @@ def end_to_end(kind, runs, cwd, host=None):
     return summarise(samples)
 
 
+def git_cost(runs, files):
+    """The commit guard asks git on any Bash call that contains the word git: in-process pre hook on `git add -A`
+    and `git push` in a clean repo of `files` tracked files (one name-only ls-files). Reported, not gated:
+    only these calls pay it."""
+    env = {**os.environ, "GIT_AUTHOR_NAME": "b", "GIT_AUTHOR_EMAIL": "b@example.com",
+           "GIT_COMMITTER_NAME": "b", "GIT_COMMITTER_EMAIL": "b@example.com"}
+    rows = []
+    with tempfile.TemporaryDirectory() as repo:
+        subprocess.run(["git", "-C", repo, "init", "-q"], check=True, env=env)
+        for n in range(files):
+            path = Path(repo) / ("d%d" % (n % 50)) / ("f%d.txt" % n)
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("x\n")
+        subprocess.run(["git", "-C", repo, "add", "-A"], check=True, env=env)
+        subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "base"], check=True, env=env)
+        for command in ("git add -A", "git push"):
+            ev, samples = {"tool_name": "Bash", "cwd": repo, "tool_input": {"command": command}}, []
+            for _ in range(runs):
+                started = time.perf_counter()
+                hooks.pre_tool_use(ev, {})
+                samples.append((time.perf_counter() - started) * 1000)
+            rows.append(("%s (%d files)" % (command, files), summarise(samples)))
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--runs", type=int, default=100)
@@ -110,6 +135,11 @@ def main():
                 if mode != "in-process" and s["p95"] > args.budget_ms:
                     over, flag = True, "  OVER BUDGET (%.0f ms)" % args.budget_ms
                 print("%-12s %-5s %9.1f %9.1f %9.1f%s" % (mode, kind, s["p50"], s["p95"], s["max"], flag))
+    print()
+    print("%-34s %9s %9s %9s" % ("commit guard (in-process)", "p50 ms", "p95 ms", "max ms"))
+    for files in (100, 5000):
+        for label, s in git_cost(max(10, args.runs // 5), files):
+            print("%-34s %9.1f %9.1f %9.1f" % (label, s["p50"], s["p95"], s["max"]))
     return 1 if over else 0
 
 

@@ -1,5 +1,46 @@
 # Changelog
 
+## [3.12.0] - 2026-12-08
+
+The commit guard also looks after a git call: a Bash call that made the unsafe state and then used it is reported.
+
+### Added
+- `commitguard.left_behind`, called from `post_tool_use` and `post_tool_use_failure` for a Bash call that contained the word git (not plain read-only git). It runs the same state judgement as the pre-hook (now one shared function, `_carried`) and adds one more look: a commit made in the last five minutes whose own change added or changed a dotenv file that holds values. When either holds, the user gets a `systemMessage` and the model gets the same text as `additionalContext`: do not push, and the owner's way out (`git reset --soft HEAD~1`, `skey import`, an ignore rule). The output is not touched, and a redaction in the same output still happens.
+- If git cannot be asked in time the warning says so ("look before pushing") instead of staying silent.
+- Tests: `PostCheckTest` in `tests/test_commit_guard.py` (a file left where git would pick it up, a commit just made, old history, names-only and removed files, clean and ignored states, no git started for other calls, no repository, a git that times out, both hooks, and a warning next to a redaction).
+
+### Why
+The pre-hook judges the repository before a call runs, so a call that makes the state and uses it (a script that writes a dotenv file and runs `git add -A && git commit`) passes; PR 45 lists it as a gap. Detecting it needs no shell reading, only the same state check afterwards, so this reports it the moment it happens instead of never. The next git call is also refused by the pre-hook while the file is staged or changed, and the warning names the step before anything is pushed.
+
+### Gotchas
+- It reports, it cannot undo or block: a push in the same call (`... && git push`) is already done. Only a pre-hook could stop that, and it cannot see the state the call itself makes.
+- "Just made" is a commit time within five minutes (`RECENT_S`), so history is still not the guard's business: a leaky commit older than that is not reported again on every git call. The window is the commit's own committer time, so a call that runs longer than five minutes before it commits, a clock far off from git's, or a committer date set on purpose (`GIT_COMMITTER_DATE`) is not reported. That is the limit of a warning that keeps no state between the two hooks. Ruled out: refusing `git push` while any commit not on a remote holds a value (a repository with no remote, or an old leaky commit in its history, would be locked out of git for good) and recording HEAD in the pre-hook (state between hooks, not available in every harness).
+- The check after a call has its own budget so it cannot delay the redaction in the same hook: 3 s of git time (the pre-hook keeps 8 s), and 4 MiB of dotenv text read and parsed (a tracked file is read twice, so about 2 MiB of tracked files), all for one call; past the cap the warning says it could not check, and the pre-hook refuses as unsure. The byte and time caps apply to the pre-hook too, so a repository with very large or very many dotenv files can no longer make it parse for the whole hook timeout. A first version also capped the number of files at 200; the review found that it refused repositories whose dotenv files hold names only, which 3.11.0 passes, so only the byte and time caps remain.
+- The check after a call looks at every commit of the last five minutes (at most 20, newest first), each against its first parent (a merge by what it brought in), and judges a dotenv file on the commit that added or changed it, so `git commit -m a && git commit --allow-empty -m b` and a later commit that removes the file do not hide the leak (the history still holds it). The warning says "a commit made in the last five minutes", since a commit that long ago may not be this call's.
+- An exception in the check after a call is a note ("could not check"), not a stopped session: the hook wrapper catches it.
+- Claude Code runs `PostToolUse` only for a call that succeeds, so the failure hook runs the same check too (a failed `git add -A && false` can still leave a file staged).
+- Cost: for a call that contains the word git and is not plain read-only git, one more `ls-files`, a `rev-parse` and a `rev-list` of the last five minutes, plus a `diff-tree` per commit in that window (at most 20) and a `cat-file` per dotenv file in it; no cost for other calls.
+
+## [3.11.0] - 2026-12-08
+
+A commit guard: while a dotenv file that holds values is one `git add` or `git commit` away from the index, an agent's Bash calls that contain the word git are refused.
+
+### Added
+- `plugin/securikey/commitguard.py`, called from `pre_tool_use` before the dotenv-name check. It judges the state of the repository, not the shell text: one name-only `git ls-files` lists what git would pick up, and a guarded dotenv name that is untracked and not ignored, tracked with an uncommitted change, or staged, and holds values, refuses the call. A file that is an example or template, is ignored, or holds names only (`skey import`) passes. The refusal names the file and the fix (`skey import`, an ignore rule, `git reset`).
+- The only text it reads is the word `git`, plus an allowlist that lets plain read-only git (`git status`, `log`, `branch`, `rev-parse`, `ls-files`, `remote`, `tag`, `describe`, `shortlog` with plain words, one simple command) through in any state. It fails closed: any other character or subcommand goes to the state check, so a miss is a refusal, never a leak. When git cannot be asked in time (failure, timeout, unknown folder, a very long list) the call is refused; the one override is the owner running the command (a terminal, or `!` in Claude Code).
+- Tests: `tests/test_commit_guard.py` (real temp repos; a repository whose config points `core.fsmonitor`, `core.hooksPath` and a clean filter at a script runs nothing; every spelling that earlier rounds had to be patched one by one is one test of the state; the known gaps are pinned). A bench section for the git cost.
+
+### Why
+Idea 4 of the secret-box review (2026-12-07). A pushed secret cannot be taken back. The first version read the command (options, aliases, wrappers, `cd`, substitutions, heredocs) to predict what git would stage, and every review round found another spelling the prediction missed: a parser-differential game with no end, which the Oct 31 learning already warns against. The state a leak needs does not depend on the spelling, so the guard checks that state and nothing else.
+
+### Gotchas
+- Git runs from the pre-hook, before the permission prompt, in a repository whose `.git/config` the agent can write. So the query is name-only, with `core.fsmonitor=false`, `core.hooksPath=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, a 5 s timeout (8 s for all calls of one hook call) and none of the agent's options. `ls-files -m` would re-hash a changed file and run its `filter.*.clean`, so changed tracked files are compared with `cat-file blob` in Python; a test with a marker proves nothing runs.
+- A repository with an unprotected dotenv file cannot run `git add`, `commit`, `push`, `diff` or any unusual git call through the agent until it is fixed (`skey import`, an ignore rule); plain read-only git still works. That is the price of not reading the command; the message says what to do.
+- Closed after the review of 8fbdefa: `XDG_CONFIG_HOME` is passed on to git (a global ignore file is read as the agent's git reads it); the refusal offers `git reset` as the owner's step; the hostile-config test now covers the tracked-file path; README no longer says no spelling gets round the guard without the same-call gap; the cost figure is the measured 20 to 50 ms. Not done: `ls-files --directory` for large repos (it hides a dotenv file inside a new untracked folder) and a `post_tool_use` re-check of the state (a follow-up).
+- Known gaps, listed in `docs/limits.md` and pinned in `KnownGapsTest`: another folder (`git -C other`, `cd other && git ...`), `git add -f` of an ignored dotenv file, a script run in another call or without the word git (a name built by quoting too), and a call that changes the state and then uses it (the state is judged before the call runs). The word is matched without regard to case (`GIT add` runs git on a case-insensitive disk). A clean staged copy no longer hides a changed file in the folder from `commit -a`. Not closed one spelling at a time.
+- Checked live on Claude Code 2.1.339 with the first version of this plugin in a scratch repo holding a fake `.env`: the agent's `git add -A` and its commit were refused and a user-typed `!` command ran, so `!` is a real override. The live check was not repeated for this rewrite; the override does not depend on the guard.
+- Replaces the first version (3.11.0 on this branch, never released): about 1,100 lines of shell reading in `hooks.py` and `commitguard.py` and 70 tests of spellings are gone. Nothing outside the guard changed; `tests/test_hooks.py` and `tests/test_paperclip.py` are as on main.
+
 ## [3.10.2] - 2026-12-08
 
 The failed-Bash hook of the optional Claude Code module fails closed.

@@ -15,7 +15,7 @@ import stat
 import sys
 from pathlib import Path
 
-from securikey import dotenv, shellparse
+from securikey import commitguard, dotenv, shellparse
 from securikey.redact import MIN_SECRET_LEN, find, known_forms, redact_obj
 from securikey.store import VaultError, config_names, is_headless
 
@@ -574,6 +574,11 @@ def _dotenv_file_is_imported(path, cwd, uncertain_cwd):
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return False
+    return _text_is_imported(text)
+
+
+def _text_is_imported(text):
+    """Whether every value in dotenv text is empty or a securikey: reference."""
     records, error = dotenv.parse_dotenv(text)
     if error is not None:
         return False
@@ -583,6 +588,19 @@ def _dotenv_file_is_imported(path, cwd, uncertain_cwd):
         if not dotenv.is_ref(value):
             return False
     return True
+
+
+def _bytes_are_imported(data):
+    """_text_is_imported for file bytes; bytes that are not UTF-8 hold values, for this purpose."""
+    try:
+        return _text_is_imported(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return False
+
+
+def _is_guarded_name(name):
+    """A dotenv file name that is not an example or template."""
+    return bool(DOTENV_NAME_RE.match(name)) and not SAFE_ENV_RE.fullmatch(name)
 
 
 def _metadata_words(words, depth=0, cwd=None, uncertain_cwd=False, budget=None):
@@ -1247,6 +1265,10 @@ def pre_tool_use(event, secrets):
                      "not the agent. To not wait, file a request with `skey request rotate|sync|config ...` "
                      "and carry on: the user approves it later. (Matched: %s. In written text, describe the "
                      "command instead of quoting it.)" % matched)
+    if tool == "Bash" and isinstance(tool_input.get("command"), str):
+        carried = commitguard.check(tool_input["command"], event.get("cwd"), _bytes_are_imported, _is_guarded_name)
+        if carried:
+            return _deny(carried)
     reads = _reads_env_file(tool, tool_input, cwd=event.get("cwd"))
     if reads:
         return _deny("securikey: reading .env files puts secret values in the transcript (matched: %s). Run "
@@ -1269,27 +1291,53 @@ def post_tool_use_failure(event, secrets):
     error = event.get("error")
     known = _known_for(secrets, error)
     found = sorted({label for s in _strings(error) for label in find(s, known=known)})
-    if not found:
+    left = _left_behind(event)  # a failed `git add -A && false` can still leave a file staged
+    if not found and not left:
         return None
     tool = event.get("tool_name") or "tool"
-    return {"systemMessage": "securikey: a failed %s call printed a secret (%s). Claude Code does not let a hook "
-                             "redact a failed call's output, so the model has seen it: change the secret if it "
-                             "matters. Run commands that handle secrets through `skey run`, which redacts its "
-                             "command's output even when the command fails." % (tool, ", ".join(found)),
-            "hookSpecificOutput": {"hookEventName": "PostToolUseFailure",
-                                   "additionalContext": "securikey: the error above contains a secret (%s). "
-                                                        "Do not repeat, quote or store it; refer to it by name."
-                                                        % ", ".join(found)}}
+    messages, context = [], []
+    if found:
+        messages.append("securikey: a failed %s call printed a secret (%s). Claude Code does not let a hook "
+                        "redact a failed call's output, so the model has seen it: change the secret if it "
+                        "matters. Run commands that handle secrets through `skey run`, which redacts its "
+                        "command's output even when the command fails." % (tool, ", ".join(found)))
+        context.append("securikey: the error above contains a secret (%s). "
+                       "Do not repeat, quote or store it; refer to it by name." % ", ".join(found))
+    if left:
+        messages.append(left)
+        context.append(left)
+    return {"systemMessage": " ".join(messages),
+            "hookSpecificOutput": {"hookEventName": "PostToolUseFailure", "additionalContext": " ".join(context)}}
+
+
+def _left_behind(event):
+    """The commit guard's warning after a Bash call (see commitguard.left_behind), or None."""
+    tool_input = event.get("tool_input")
+    if event.get("tool_name") != "Bash" or not isinstance(tool_input, dict):
+        return None
+    try:
+        return commitguard.left_behind(tool_input.get("command"), event.get("cwd"), _bytes_are_imported,
+                                       _is_guarded_name)
+    except Exception as exc:  # noqa: BLE001 - an advisory check must not stop the session or replace an output
+        print("securikey: the check after a git call failed: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+        return ("securikey: could not check whether this git call left a dotenv file that holds values staged or "
+                "committed (%s). Look before pushing." % type(exc).__name__)
 
 
 def post_tool_use(event, secrets):
     response = event.get("tool_response")
     redacted, found = redact_obj(response, known=_known_for(secrets, response))
-    if not found:
+    left = _left_behind(event)
+    if not found and not left:
         return None
-    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": redacted,
-                                   "additionalContext": "securikey redacted secrets from this output: %s."
-                                                        % ", ".join(found)}}
+    context = ([("securikey redacted secrets from this output: %s." % ", ".join(found))] if found else []) + (
+        [left] if left else [])
+    out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": " ".join(context)}}
+    if found:
+        out["hookSpecificOutput"]["updatedToolOutput"] = redacted
+    if left:
+        out["systemMessage"] = left
+    return out
 
 
 def user_prompt_submit(event, secrets):

@@ -12,6 +12,7 @@ Secrets live in the OS keychain. You work with their **names**; values reach onl
 - Never ask the user to paste a secret into the chat. If a `request_secret` tool is listed, call it with the name and a one-line reason: the user types the value into a masked box and it is stored; you are told only that it was. It refuses a name that already exists (tell the user to run `skey rotate <name>` in their terminal). Otherwise ask them to run `skey add <name>` **in their own terminal** (it prompts with hidden input). Names: lowercase letters, digits, `_`.
 - Never put a secret value in a command, file, or message. Never try to recover a redacted value (`[securikey:NAME]`, `[redacted:KIND]`): the redaction is the point.
 - Don't read `.env` files (a hook blocks it). `.env.example` is fine.
+- While a `.env` file holding values is one `git add` or `git commit` away from the index (untracked and not ignored, changed, or staged), every Bash call that contains the word git is refused, except plain read-only ones such as `git status` or `git log`. Don't work around it: run `skey import <file>` so it holds names only, add it to .gitignore, or ask the user to unstage it. If it says it could not work out the state, ask the user to run the command with `!`.
 
 ## Commands
 | Need | Command |
