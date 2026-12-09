@@ -1,5 +1,29 @@
 # Changelog
 
+## [3.14.0] - 2026-12-09
+
+### Added
+- `skey scrub [claude|opencode|vibe|pi ...] [--apply] [--vacuum]`: masks the secrets the harnesses wrote into their own history, with the placeholders the model sees. A dry run by default (counts per store, no change); `--apply` runs only at a terminal. `plugin/securikey/scrub.py` holds the work and reuses the store locations of `history.py` and the masking of `redact.py`.
+
+### Why
+`skey doctor --history` (3.13.0) found stored secrets in OpenCode's database and logs, Claude Code transcripts and Vibe's journal, and nothing removed them.
+
+### Gotchas
+- No backup of the originals is kept: it would keep every secret. Safety comes from other measures: a file is written to a temp file next to it, checked (same line count, every rewritten JSON line parses), and renamed over the original only if the original did not change meanwhile; the mode and times are kept; the database is changed in one transaction (any failed or changed row rolls everything back) with `secure_delete` on and the log truncated.
+- A `thinking` or `redacted_thinking` block and any `signature` value are never edited: the API verifies them. A hit inside one is counted and reported.
+- A file written in the last 10 minutes (a live session), a link, a special file and a file with several links are skipped; OpenCode's database is refused while OpenCode (or its background service) runs, or its write-ahead log is live. A dry run does not need OpenCode stopped.
+- A line that does not change keeps its exact bytes; a JSON line (or file) that does is written in the style it had (separators, indent, escaping, trailing newline).
+- Checked by hand: a Claude Code session whose command and output were masked this way resumed with the same session id and the model read the placeholder.
+- `--apply` needs the keychain (stored values are the main thing to mask); a dry run falls back to token patterns and says so. It uses the full output filter, so it can mask more than `doctor --history` counts. A masked key that collides with another becomes `[...]#2`, as in the output filter.
+- The terminal check is `require_terminal`, the control that does not read shell text, so `scrub` is not added to the hook's list of owner-only commands.
+- It masks the set the output filter masks (one shared function: stored values less configuration marks, values rotated out in the last days, dotenv values under the folder it runs in, watched variables), so a leaked value that was since rotated is masked too.
+- The pattern for a private key runs to the end of the text when its END line is missing. Applied to a whole file that deleted everything after a stray header (found in review), so scrub masks a key only as a block with its END line and otherwise works one line at a time.
+- A JSON line or row is rewritten only when a usual style reproduces the original exactly, and the rewrite is checked for line count, strict UTF-8 and standard JSON (no `NaN` or `Infinity`); otherwise it is left alone and counted. A file that is not valid UTF-8 is never rewritten.
+- A file's kind is decided by its content (JSON document, JSON lines, plain text), not its name. A `signature` key is masked like any string; only thinking blocks are left, and the report says deleting the session removes those hits.
+- OpenCode is also detected by `lsof` on its database. One store failing is reported by error type and does not stop the others. A BLOB row is never rewritten.
+- The harness names are checked by `cmd_scrub`, not by argparse `choices`: Python 3.11 tests the empty default of a `nargs="*"` positional against `choices` and rejected `skey scrub` with no argument (CI runs 3.11; the bug hid on newer Pythons). `tests/test_scrub.py` pins the parser structure, since only 3.11 shows the failure itself.
+- Left on purpose: a secret inside JSON text inside a JSON string, a process that keeps an old file open across the rename, and the body lines of a key whose END line is missing.
+
 ## [3.13.0] - 2026-12-09
 
 ### Added

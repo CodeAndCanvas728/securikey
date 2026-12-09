@@ -15,6 +15,7 @@
   skey rotate <name> [--keep-days N] [--generate]  new value; the old one stays redacted for N days; updates Paperclip too
   skey doctor [--headless]            check what would stall an unattended agent (uv, keychain, Claude Code, install)
   skey doctor --history               also count secrets in the harnesses' own history (read-only; can take minutes)
+  skey scrub [harness ...] [--apply]   mask secrets in the harnesses' own history (dry run unless --apply, terminal only)
   skey hook pre|post|failure|prompt   Claude Code hook entry point (reads the event JSON on stdin)
   skey warm                            resolve the runtime and unlock the keychain once, at session start
 
@@ -31,7 +32,7 @@ import secrets as _random
 import tempfile
 import time
 
-from securikey import approvals, audit, doctor, harnesses, hooks, hosts, migrate, paperclip, runfilter
+from securikey import approvals, audit, doctor, harnesses, hooks, hosts, migrate, paperclip, runfilter, scrub
 from securikey.dotenv import LEGACY_REF_PREFIX, REF_PREFIX, is_ref, parse_dotenv, parse_ref, secret_like
 from securikey.redact import MIN_SECRET_LEN, OUTPUT_PATTERNS, PATTERNS, find, known_forms, redact
 from securikey.store import (LEGACY_SERVICE, KeychainStore, VaultError, check_name, config_names, is_headless,
@@ -436,6 +437,43 @@ def cmd_migrate(args, store):
     return migrate.migrate(store, args.migrate_from, dry_run=args.dry_run, purge_old=args.purge_old)
 
 
+SCRUB_WHY = "rewrites the history files and database the harnesses keep"
+
+
+def cmd_scrub(args, store):
+    """Mask the secrets in the harnesses' own history. A dry run unless --apply; --apply is terminal-only."""
+    unknown = [name for name in args.harness if name not in scrub.HARNESSES]
+    if unknown:
+        raise VaultError("unknown harness (choose from %s)" % ", ".join(scrub.HARNESSES))  # not echoed: may be a pasted value
+    if args.apply:
+        require_terminal("scrub --apply", SCRUB_WHY)
+    if args.vacuum and not args.apply:
+        raise VaultError("--vacuum goes with --apply")
+    try:
+        # The set the output filter masks, from the one function that builds it so the two cannot drift: the
+        # stored secrets (less the entries marked as configuration), values rotated out in the last days,
+        # the dotenv files under this folder and the watched variables.
+        secrets = _redaction_set(store, doctor.read_with_timeout(store, _headless_timeout()))
+    except VaultError as exc:
+        if args.apply:
+            raise VaultError("%s: not scrubbing without the stored values (they are the main thing to mask)" % exc)
+        secrets = None
+        print("warn stored secrets were not checked (%s); token patterns only" % exc)
+
+    def show(report):
+        status, text = scrub.line(report, args.apply)
+        print("%-4s %s" % (status, text), flush=True)
+
+    reports = scrub.scrub(secrets, harnesses=args.harness or None, apply=args.apply, vacuum=args.vacuum,
+                          progress=show)
+    if args.apply:
+        names = sorted(set().union(*(r.names for r in reports))) if reports else []
+        audit.record(store.service, "scrub", names, ())
+    elif any(r.changed for r in reports):
+        print("ok   nothing was changed; run it again with --apply, at your terminal, to mask these")
+    return 1 if any(r.refused or r.error for r in reports) else 0
+
+
 def cmd_doctor(args, store):
     results = doctor.run_checks(store, headless=args.headless or is_headless(), timeout=_headless_timeout())
     if args.history:
@@ -798,6 +836,13 @@ def parser():
                           "read-only, counts only, can take minutes")
     doc.add_argument("--history-budget", type=float, default=doctor.HISTORY_BUDGET, metavar="SECONDS",
                      help="time limit for --history (default %d)" % doctor.HISTORY_BUDGET)
+    scr = sub.add_parser("scrub", help="mask secrets in the history the harnesses wrote (dry run unless --apply)",
+                         allow_abbrev=False)
+    # No `choices` here: Python 3.11's argparse checks the empty default of a nargs="*" positional against
+    # them and rejects `skey scrub` with no harness. cmd_scrub checks the names.
+    scr.add_argument("harness", nargs="*", metavar="harness", help="claude, opencode, vibe or pi (default: all)")
+    scr.add_argument("--apply", action="store_true", help="rewrite the files (terminal only); without it nothing changes")
+    scr.add_argument("--vacuum", action="store_true", help="also VACUUM OpenCode's database, so old values leave its free pages")
     sub.add_parser("patterns", help="list the token formats recognised without being stored", allow_abbrev=False)
     return p
 
@@ -812,7 +857,7 @@ def _print_patterns():
 COMMANDS = {"add": cmd_add, "gen": cmd_gen, "request": cmd_request, "pending": cmd_pending,
             "approve": cmd_approve, "config": cmd_config, "list": cmd_list, "rm": cmd_rm, "run": cmd_run, "import": cmd_import,
             "hook": cmd_hook, "setup": cmd_setup, "warm": cmd_warm, "migrate": cmd_migrate, "sync": cmd_sync,
-            "rotate": cmd_rotate, "doctor": cmd_doctor,
+            "rotate": cmd_rotate, "doctor": cmd_doctor, "scrub": cmd_scrub,
             "patterns": lambda a, s: _print_patterns()}
 
 

@@ -134,6 +134,9 @@ skey run --env GH_TOKEN=github -- gh api user
 skey import .env --dry-run && skey import .env     # the secrets it recognised become names
 skey run --dotenv .env -- npm run dev
 skey rm github
+skey doctor --history                            # counts of secrets in what Claude Code, OpenCode, Vibe and Pi wrote down
+skey scrub                                       # dry run: what it would mask in that history
+skey scrub --apply                               # at your terminal, with OpenCode quit: mask it
 ```
 
 ### Adding a secret without leaving the session
