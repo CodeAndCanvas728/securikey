@@ -12,7 +12,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from securikey import hooks
+from securikey import history, hooks
 from securikey.store import VaultError, current_service
 
 MIN_CLAUDE = (2, 1, 295)  # the first Claude Code with the hook output fields securikey uses
@@ -134,4 +134,50 @@ def run_checks(store, headless=False, environ=None, which=shutil.which, claude_v
         results.append(("ok", "%s is not set (no injected variables watched)" % hooks.WATCH_ENV))
 
     results.append(("ok", "keychain service for this process: %s" % (store.service or current_service())))
+    return results
+
+
+HISTORY_BUDGET = 900.0  # seconds for the whole history scan; the database and the transcripts are the slow part
+
+
+def _count(n, unit):
+    one = {"files": "file", "rows": "row", "entries": "entry"}[unit]
+    return "%d %s" % (n, one if n == 1 else unit)
+
+
+def run_history_checks(store, timeout=KEYCHAIN_TIMEOUT, budget=HISTORY_BUDGET, environ=None, places=None,
+                       clock=None):
+    """[(status, text)] for the history the harnesses write: how many items in each store hold a stored
+    secret or a secret-shaped value. Read-only; counts and labels only, never a value or a path. Slow on a
+    large history, so `skey doctor` runs it only with --history."""
+    results = []
+    try:
+        secrets = read_with_timeout(store, timeout)
+    except VaultError as exc:
+        secrets = None
+        results.append(("warn", "history: stored secrets were not checked (%s); token patterns only" % exc))
+    kwargs = {"clock": clock} if clock is not None else {}
+    for found in history.scan(secrets, environ=environ, budget=budget, places=places, **kwargs):
+        label = found.label
+        unread = ("; %s could not be read" % _count(found.skipped, "entries")) if found.skipped else ""
+        if found.link:
+            results.append(("warn", "%s: is a link, which is not followed, so it was not looked at" % label))
+        elif not found.present:
+            results.append(("ok", "%s: none found" % label))
+        elif found.error:
+            results.append(("warn", "%s: could not be read (%s); %s looked at before it" % (
+                label, found.error, _count(found.items, found.unit))))
+        elif found.truncated:
+            results.append(("warn", "%s: stopped at the time budget after %s, %d with a secret; "
+                                    "raise --history-budget" % (label, _count(found.items, found.unit), found.hits)))
+        elif found.hits:
+            kinds = ", ".join("%s %d" % kv for kv in found.kinds.most_common(6))
+            results.append(("warn", "%s: %d of %s hold secret-shaped values (%s)%s. The redaction protects what the "
+                                    "model sees, not what the harness wrote here" % (
+                                        label, found.hits, _count(found.items, found.unit), kinds, unread)))
+        elif found.skipped:
+            results.append(("warn", "%s: %s looked at, none holds a secret%s (check the permissions)" % (
+                label, _count(found.items, found.unit), unread)))
+        else:
+            results.append(("ok", "%s: %s looked at, none holds a secret" % (label, _count(found.items, found.unit))))
     return results

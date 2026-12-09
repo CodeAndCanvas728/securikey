@@ -14,6 +14,7 @@
   skey sync paperclip [--only a,b] [--update] [--dry-run]   create the keychain's names as Paperclip company secrets
   skey rotate <name> [--keep-days N] [--generate]  new value; the old one stays redacted for N days; updates Paperclip too
   skey doctor [--headless]            check what would stall an unattended agent (uv, keychain, Claude Code, install)
+  skey doctor --history               also count secrets in the harnesses' own history (read-only; can take minutes)
   skey hook pre|post|failure|prompt   Claude Code hook entry point (reads the event JSON on stdin)
   skey warm                            resolve the runtime and unlock the keychain once, at session start
 
@@ -437,6 +438,8 @@ def cmd_migrate(args, store):
 
 def cmd_doctor(args, store):
     results = doctor.run_checks(store, headless=args.headless or is_headless(), timeout=_headless_timeout())
+    if args.history:
+        results += doctor.run_history_checks(store, timeout=_headless_timeout(), budget=args.history_budget)
     for status, text in results:
         print("%-4s %s" % (status, text))
     return 1 if any(status == "FAIL" for status, _ in results) else 0
@@ -787,9 +790,14 @@ def parser():
                      help="make the new value here instead of asking for it; nobody sees it")
     rot.add_argument("--keep-days", type=int, default=DEFAULT_KEEP_DAYS, metavar="N",
                      help="days the old value stays redacted (default %d, 0 for none)" % DEFAULT_KEEP_DAYS)
-    sub.add_parser("doctor", help="check the setup (uv, keychain, Claude Code version, install)",
-                   allow_abbrev=False).add_argument("--headless", action="store_true",
-                                                    help="treat the unattended-setup checks as failures")
+    doc = sub.add_parser("doctor", help="check the setup (uv, keychain, Claude Code version, install)",
+                         allow_abbrev=False)
+    doc.add_argument("--headless", action="store_true", help="treat the unattended-setup checks as failures")
+    doc.add_argument("--history", action="store_true",
+                     help="also scan the history the harnesses wrote (Claude Code, OpenCode, Vibe, Pi) for secrets; "
+                          "read-only, counts only, can take minutes")
+    doc.add_argument("--history-budget", type=float, default=doctor.HISTORY_BUDGET, metavar="SECONDS",
+                     help="time limit for --history (default %d)" % doctor.HISTORY_BUDGET)
     sub.add_parser("patterns", help="list the token formats recognised without being stored", allow_abbrev=False)
     return p
 

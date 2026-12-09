@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.13.0] - 2026-12-09
+
+### Added
+- `skey doctor --history`: a read-only count of what the harnesses wrote down. It scans the Claude Code transcripts, OpenCode's history database and logs, Vibe's session journal and Pi's sessions, and prints one line per store: how many files or rows hold a stored secret or a secret-shaped value, and which kinds (stored secrets by name). `--history-budget SECONDS` limits the time (default 900), checked between files and every 500 rows, so one very large file can overshoot it.
+- `plugin/securikey/history.py`: where each harness keeps its history, and the scanner. The later scrub command reuses it.
+
+### Why
+The redaction protects what the model sees, not what the harness writes first. On the owner's machine, with the 44 stored secrets matched by value as well as the token patterns, the scan found 381 of 283,625 OpenCode history rows (private keys among them), 101 of 2,665 Claude Code transcript files, 1 of 1,736 Vibe journal files and 1 of 12 OpenCode logs; Pi showed none. A pattern-only scan had shown none in Vibe, so matching stored values matters. `docs/limits.md` said "not covered" without a measure.
+
+### Gotchas
+- Opt-in: a full scan took 9 minutes 20 seconds on a 2.2 GB OpenCode database and 2.1 GB of transcripts, so plain `skey doctor` is unchanged.
+- It reports counts and kinds only, never a value, a line or a path, and it changes nothing: files are opened read-only, SQLite with `mode=ro`, links and special files are not followed.
+- A hit means secret-shaped, not proven real: JWT shapes dominate and can be sample data. A stored secret is matched by value, so those hits are exact.
+- A store is read in 4 MiB pieces that overlap by 16 KiB, so a long transcript is read whole and a token on a piece's edge is still seen.
+- An entry that cannot be read (a locked folder, a file without permission) is counted and shown as a warning on its store's line, and a store that is itself a link is reported, not followed: neither is shown as a clean "none holds a secret".
+- Warnings never fail the exit code: the line is information, and the fix (scrubbing) is a separate command.
+
 ## [3.12.0] - 2026-12-08
 
 The commit guard also looks after a git call: a Bash call that made the unsafe state and then used it is reported.

@@ -28,6 +28,7 @@ Secrets live in the OS keychain. You work with their **names**; values reach onl
 | Create the keychain's names in Paperclip | the user runs `skey sync paperclip` in their own terminal (a hook refuses `skey sync` and `skey rotate` from you: they send values to a server) |
 | Use a secret Paperclip granted this run | `skey run --env-from-paperclip VAR=key -- <command>` |
 | Check the setup before an unattended run | `skey doctor --headless` |
+| See what the harnesses wrote down (counts only) | `skey doctor --history` |
 | Find out which of several keys a service holds (it rejects one with 403), without anyone revealing a value | the user hashes each copied candidate in their own terminal and you compare 12-character prefixes: see [references/compare-by-hash.md](references/compare-by-hash.md) |
 
 `skey run` passes the command's exit status through and redacts any secret in its stdout and stderr itself, **even when the command fails**. Claude Code skips the redaction hook for any other command that exits non-zero, so a secret such a command prints reaches you unredacted: run commands that handle a secret through `skey run`. (An optional module may redact a failed Bash call too, but do not rely on it.)
