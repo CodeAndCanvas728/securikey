@@ -1,5 +1,27 @@
 # Changelog
 
+## [3.14.1] - 2026-12-11
+
+### Fixed
+- The scrub command now masks a stored secret that was written as a bare JSON number (a numeric account number or id; a value shorter than 8 characters is never a stored secret to the filter, so a 4 to 6 digit PIN is not covered): it becomes the `[securikey:NAME]` placeholder string. The whole number must equal a stored value, as it was written or as it serializes, so a timestamp that merely contains one is not touched; token patterns are never tried on a number.
+- One JSON line that no style can reproduce exactly (`1e400`, a lone surrogate) no longer makes the whole `.jsonl` file be skipped. Its raw text is masked instead (a stored value is found as written and in the escaped forms JSON writes), and used only if the result is still strict JSON and holds no stored value in its parsed form (no `NaN`, no `Infinity`, valid UTF-8); otherwise that line alone is left as it was and counted ("N line(s) in a JSON style scrub cannot reproduce exactly left alone"), and the other lines are masked. In another kind of file such a line no longer stops the file either: the plain-text pass masks it.
+- The thinking exemption now applies only to a block that carries a non-empty signature (`signature` on a `thinking` block, `data` on a `redacted_thinking` block). An object that merely says `"type": "thinking"`, such as quoted text in tool data, or one with an empty or null signature, is masked like any other. A stored number inside a signed block is counted with the other hits left there.
+
+- The raw-text passes never edit a signed thinking block. The raw fallback for a line no style reproduces, and the plain-text pass over a file that is not line-based JSON, see only text, so each now compares the signed blocks of the line (or file) before and after: if any would change, nothing is written. A `.jsonl` line is left alone and counted (and the hit is counted with the thinking hits); a text file is left whole and counted as not rewritten. The thinking count is also restored when the failed JSON attempt is rolled back, so a block is counted once and never as "left alone" when it was edited.
+
+### Why
+An automated security review of the merged 3.14.0 code found these. None showed up in a dry run on the author's history (nothing was skipped as unrewritable), but each could leave a secret in place.
+
+### Gotchas
+- Not fixed, documented in `docs/limits.md`: a private key spread over raw non-JSON lines of a `.jsonl` file. The harnesses write one JSON object per line, where a key is one escaped string and is masked, so no code path was added for it.
+- A number written non-canonically in a file (`1234567890.50`, `12345678e5`) is found by the token as written, but its line is left alone and counted: it reads back as a different text, so no JSON style reproduces the line, and raw masking would leave invalid JSON.
+- A line with a stored secret outside a signed block and another hit inside one is left whole when no JSON style reproduces it: protecting the block means not writing the raw edit, so the other hit stays (counted). Deleting that session removes both.
+- A number that equals a stored value becomes a string, so a typed field (a timestamp) with the same digits as a stored value of 8 or more digits would change type. Only a stored value shaped like a bare number can do it; not changed in this release.
+- A number is matched by its text, not its value: a stored `4827193056` is not found as `4827193056.0` or `4.827193056e9`. Another spelling of the same secret; listed as a limit rather than another matching rule.
+- A line holding a literal `NaN` or `Infinity` is not strict JSON, so it is left alone and counted (a line's hit there stays).
+- Database rows keep the old rule: a row no style reproduces is left alone and counted.
+- Ships the learning on CI's Python 3.11: reproduce a red CI with that interpreter, and keep argparse `choices` off optional positionals (the 3.14.0 scrub bug).
+
 ## [3.14.0] - 2026-12-09
 
 ### Added

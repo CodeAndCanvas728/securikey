@@ -8,13 +8,15 @@ masking as the output filter (`redact.redact`: a stored value becomes [securikey
 Rules this code keeps, because a history rewrite can lose data or break a resume:
 - No backup copy of the originals: it would keep every secret. A file is rewritten through a temp file in
   its own folder, checked, and renamed over the original; a SQLite database through one transaction.
-- A `thinking` or `redacted_thinking` block and any `signature` value are never edited: the API verifies
-  them, and a masked one would fail a resume. A hit inside one is counted and left.
+- A signed `thinking` block (it carries a `signature`) or `redacted_thinking` block (it carries `data`) is never
+  edited: the API verifies them, and a masked one would fail a resume. A hit inside one is counted and left.
+  An object that only says "type": "thinking" is masked like any other.
 - A file changed in the last ACTIVE_SECS seconds belongs to a live session and is skipped; so is a file that
   changes while it is being rewritten (the rename is refused). OpenCode's database is refused while OpenCode
   runs. A link, a special file or a file with several links is never rewritten.
 - A line that does not change keeps its exact bytes; a JSON line that does is written in the style it had, and
-  only if that style reproduces the original exactly (else the file or row is left alone). A rewrite must
+  only if that style reproduces the original exactly. Otherwise a .jsonl line is masked as raw text if the
+  result is still strict JSON, else left alone and counted; a row or another file is left alone and counted. A rewrite must
   keep the line count, be strict UTF-8 and parse as standard JSON.
 - A private key is masked as one block only when its END line is there; a header with none masks its own line
   and nothing after it, so a cut-off log is never swallowed whole.
@@ -34,7 +36,7 @@ from securikey import history, redact
 
 ACTIVE_SECS = 600  # a file written this recently may belong to a running session
 FILE_CAP = 64 * 1024 * 1024  # a file that is not line-based is read whole, up to this
-THINKING = ("thinking", "redacted_thinking")  # blocks the API signs: never edited
+THINKING = {"thinking": "signature", "redacted_thinking": "data"}  # block type -> the field that carries its signature
 HARNESS_OF = {
     "Vibe session journal": "vibe",
     "Pi sessions": "pi",
@@ -66,6 +68,7 @@ class Report:
         self.strings = 0
         self.thinking = 0  # hits left alone inside a signed thinking block
         self.skipped_active = 0
+        self.skipped_lines = 0  # JSON lines that hold a secret but no style reproduces: left alone
         self.skipped_other = 0  # unreadable, too large, several links, changed while being rewritten
         self.refused = ""  # why the whole store was not touched
         self.error = ""  # the type name of the failure that stopped it
@@ -127,9 +130,22 @@ def _dump_like(original, obj, new):
     raise _Skip("no JSON style reproduces this text")
 
 
+def _signed(node):
+    """Whether this dict is a block the API signed: a `thinking` block carries a non-empty `signature`, a
+    `redacted_thinking` block non-empty `data`. An object that only says "type": "thinking" (tool data, a quoted
+    block, an empty or null signature) was signed by nothing, so it is masked like any other."""
+    kind = node.get("type")
+    if not isinstance(kind, str) or kind not in THINKING:
+        return False
+    proof = node.get(THINKING[kind])
+    return isinstance(proof, str) and bool(proof)
+
+
 def _has_secret(node, known):
     if isinstance(node, str):
         return bool(redact.find(node, known=known))
+    if isinstance(node, (int, float)) and not isinstance(node, bool):
+        return _number_name(node, known) is not None
     if isinstance(node, dict):
         return any(_has_secret(k, known) or _has_secret(v, known) for k, v in node.items())
     if isinstance(node, list):
@@ -137,9 +153,44 @@ def _has_secret(node, known):
     return False
 
 
+class _RawFloat(float):
+    """A float that remembers the token it was read from (`1234567890.50`, `12345678e5`: not what it serializes
+    to) and serializes exactly like a float. An integer needs no such thing: its token is its serialization."""
+    raw = ""
+
+
+def _raw_float(token):
+    number = _RawFloat(token)
+    number.raw = token
+    return number
+
+
+def _number_name(node, known):
+    """The name of the stored secret this JSON number is, or None. The whole number must equal a stored form,
+    either as it was written (`1234567890.50`, `1e3`) or as it serializes: a longer number that merely contains
+    a stored value (a timestamp) is not touched, and token patterns are never tried on a number."""
+    forms = {json.dumps(node), getattr(node, "raw", "")}
+    for form, name in known:
+        if form in forms:
+            return name
+    return None
+
+
+def _mask_number(node, known, report):
+    """A JSON number that is a stored secret (a numeric PIN or account number written as a bare number)
+    becomes the placeholder string."""
+    name = _number_name(node, known)
+    if name is None:
+        return node
+    report.strings += 1
+    report.names.add(name)
+    return "[securikey:%s]" % name
+
+
 def _mask(node, known, report):
-    """The JSON value with every string masked, keeping its shape. A thinking block (its `thinking` text and
-    `signature` are verified by the API) is returned as it is."""
+    """The JSON value with every string masked, keeping its shape. A signed thinking block (its `thinking` text
+    and `signature` are verified by the API) is returned as it is. A number that is a stored secret becomes a
+    string (see _mask_number)."""
     if isinstance(node, str):
         text, labels = _mask_text(node, known)
         if labels:
@@ -147,10 +198,12 @@ def _mask(node, known, report):
             report.names.update(labels)
             return text
         return node
+    if isinstance(node, (int, float)) and not isinstance(node, bool):
+        return _mask_number(node, known, report)
     if isinstance(node, list):
         return [_mask(v, known, report) for v in node]
     if isinstance(node, dict):
-        if node.get("type") in THINKING:
+        if _signed(node):
             if _has_secret(node, known):
                 report.thinking += 1
             return node
@@ -171,7 +224,7 @@ def _mask_json_text(text, known, report):
     """(masked text or None when there is nothing to mask, whether the text was JSON). Text that is not
     JSON is masked as plain text."""
     try:
-        obj = json.loads(text)
+        obj = json.loads(text, parse_float=_raw_float)
     except ValueError:
         masked, labels = _mask_text(text, known)
         if labels:
@@ -196,17 +249,118 @@ def _mask_text_file(text, known, report):
     for line in text.split("\n"):
         body = line.rstrip("\r")
         if body.lstrip()[:1] in ("{", "["):
-            new, _ = _mask_json_text(body, known, report)
+            strings, names = report.strings, set(report.names)
+            try:
+                new, _ = _mask_json_text(body, known, report)
+            except _Skip:  # this line only: the plain-text pass below still masks its stored values and tokens
+                report.strings, report.names = strings, names
+                new = None
             if new is not None:
                 line, changed = new + line[len(body):], True
         lines.append(line)
     joined = "\n".join(lines)
     masked, labels = _mask_text(joined, known)
+    if labels and _signed_blocks(joined) != _signed_blocks(masked):
+        raise _Skip("the plain-text pass would edit a signed thinking block")
     if labels:
         report.strings += 1
         report.names.update(labels)
         return masked
     return joined if changed else None
+
+
+def _strict_line(text):
+    """Raise ValueError unless this one line is strict UTF-8 text that parses as standard JSON."""
+    text.encode("utf-8")
+    json.loads(text, parse_constant=_reject_constant)
+
+
+def _signed_blocks(text):
+    """The signed thinking blocks in each JSON-looking line of `text`, as comparable strings (the whole text
+    when it is one line). A raw-text pass sees none of this structure, so its result is checked against it:
+    an edited signed block fails a resume."""
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if _signed(node):
+                found.append(json.dumps(node, sort_keys=True))
+                return
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for line in text.split("\n"):
+        if line.lstrip()[:1] in ("{", "["):
+            try:
+                walk(json.loads(line))
+            except ValueError:
+                pass
+    return sorted(found)
+
+
+def _line_has_secret(body, known):
+    """Whether a line holds a stored value or a token in any form, the raw text or the parsed JSON (where an
+    escaped value reads back plain)."""
+    if redact.find(body, known=known):
+        return True
+    try:
+        return _has_secret(json.loads(body, parse_float=_raw_float), known)
+    except ValueError:
+        return False
+
+
+def _mask_escaped(text, known):
+    """(text, names) with each stored value replaced where JSON wrote it escaped (a non-ASCII value as \\u00e4 or
+    as the character, a quote or slash as an escape). The raw text of a line is otherwise searched for the plain
+    form only."""
+    names = set()
+    for form, name in known:
+        for escaped in (json.dumps(form)[1:-1], json.dumps(form, ensure_ascii=False)[1:-1]):
+            if escaped != form and escaped in text:
+                text = text.replace(escaped, "[securikey:%s]" % name)
+                names.add(name)
+    return text, names
+
+
+def _mask_jsonl_line(body, known, local):
+    """(masked text, whether the line is JSON) for one line of a .jsonl file; the text is None when the line has
+    nothing to mask or cannot be masked safely (then it is left exactly as it was, and counted when it holds a
+    secret). A line is first rewritten
+    as JSON in its own style; if no style reproduces it, or the result is not strict JSON, the stored values and
+    tokens are masked in its raw text, and that is used only when it still parses as strict JSON."""
+    strings, names, thinking = local.strings, set(local.names), local.thinking
+    try:
+        new, is_json = _mask_json_text(body, known, local)
+        if new is not None and is_json:
+            _strict_line(new)
+        return new, is_json
+    except ValueError:  # _Skip, or a result that is not strict JSON (NaN, a lone surrogate)
+        local.strings, local.names, local.thinking = strings, names, thinking
+    raw, escaped = _mask_escaped(body, known)
+    raw, labels = _mask_text(raw, known)
+    labels = sorted(set(labels) | escaped)
+    if not labels:  # nothing in the raw text; a value JSON writes escaped is only seen in the parsed line
+        local.skipped_lines += 1 if _line_has_secret(body, known) else 0
+        return None, True
+    try:
+        _strict_line(raw)
+    except ValueError:
+        local.skipped_lines += 1
+        return None, True
+    before, after = _signed_blocks(body), _signed_blocks(raw)
+    if before != after:  # the raw pass reached into a signed block: never written, counted as a thinking hit
+        local.skipped_lines += 1
+        local.thinking += len([block for block in before if block not in after]) or 1
+        return None, True
+    if _line_has_secret(raw, known):  # a value JSON writes escaped survived the raw pass: not masked, so not claimed
+        local.skipped_lines += 1
+        return None, True
+    local.strings += 1
+    local.names.update(labels)
+    return raw, True
 
 
 def _line_parts(raw):
@@ -247,6 +401,7 @@ def _merge(report, local):
     report.changed += local.changed
     report.strings += local.strings
     report.thinking += local.thinking
+    report.skipped_lines += local.skipped_lines
     report.names |= local.names
 
 
@@ -274,9 +429,9 @@ def _scrub_file(path, known, report, apply, now):
                     newlines += raw.count(b"\n")
                     body, newline = _line_parts(raw)
                     if body:
-                        new, is_json = _mask_json_text(body, known, local)
-                        if new is not None:
-                            changes[number] = (new + newline, is_json)
+                        masked, is_json = _mask_jsonl_line(body, known, local)
+                        if masked is not None:
+                            changes[number] = (masked + newline, is_json)
             data = None
             if changes and apply:
                 out = bytearray()
@@ -470,6 +625,8 @@ def line(report, apply):
             _count(report.skipped_active, "files"), ACTIVE_SECS // 60))
     if report.skipped_other:
         notes.append("%s could not be rewritten" % _count(report.skipped_other, report.unit))
+    if report.skipped_lines:
+        notes.append("%d line(s) in a JSON style scrub cannot reproduce exactly left alone" % report.skipped_lines)
     if report.thinking:
         notes.append("%d hit(s) inside signed thinking blocks left alone (an edit would fail a resume; "
                      "deleting the session removes them)" % report.thinking)

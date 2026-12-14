@@ -14,7 +14,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from securikey import cli, scrub
+from securikey import redact, cli, scrub
 from securikey.store import MemoryStore, VaultError
 
 TOKEN = "gh" + "p_" + "aB3dE5gH7jK9mN1pQ3sT5vX7zA9cF1hJ3lN5"
@@ -141,6 +141,166 @@ class FileRewriteTest(ScrubBase):
         got = json.loads(path.read_text())
         self.assertEqual(got["a"], {"type": "redacted_thinking", "data": TOKEN})
         self.assertEqual(got["signature"], "[redacted:github]")
+
+    def test_an_object_that_only_says_thinking_is_masked_but_a_signed_block_is_not(self):
+        row = line(type="x", quoted={"type": "thinking", "thinking": "k " + TOKEN},
+                   other={"type": "redacted_thinking", "note": TOKEN},
+                   signed={"type": "thinking", "thinking": "k " + TOKEN, "signature": "s"},
+                   odd={"type": ["thinking"], "v": TOKEN})  # an unhashable type must not raise
+        path = self.put(self.TRANSCRIPT, row + "\n")
+        report = self.run_scrub(["claude"])["Claude Code transcripts"]
+        got = json.loads(path.read_text())
+        self.assertEqual(got["quoted"]["thinking"], "k [redacted:github]")
+        self.assertEqual(got["other"]["note"], "[redacted:github]")
+        self.assertEqual(got["odd"]["v"], "[redacted:github]")
+        self.assertEqual(got["signed"], {"type": "thinking", "thinking": "k " + TOKEN, "signature": "s"})
+        self.assertEqual(report.thinking, 1)
+
+    def test_a_stored_secret_written_as_a_bare_number_is_masked(self):
+        pin = 4827193056
+        row = line(type="x", pin=pin, nested=[{"n": pin}], other=1234567, flag=True, ratio=0.5)
+        path = self.put(self.TRANSCRIPT, row + "\n")
+        report = self.run_scrub(["claude"], secrets={"bank_pin": str(pin)})["Claude Code transcripts"]
+        got = json.loads(path.read_text())
+        self.assertEqual(got["pin"], "[securikey:bank_pin]")
+        self.assertEqual(got["nested"], [{"n": "[securikey:bank_pin]"}])
+        self.assertEqual((got["other"], got["flag"], got["ratio"]), (1234567, True, 0.5))
+        self.assertEqual((report.strings, report.names), (2, {"bank_pin"}))
+
+    def test_a_number_is_masked_only_when_the_whole_number_is_a_stored_value(self):
+        row = line(type="x", ts=1748271930123, frac=48271930.5, pin=48271930)  # the first two merely contain it
+        path = self.put(self.TRANSCRIPT, row + "\n")
+        report = self.run_scrub(["claude"], secrets={"acct": "48271930"})["Claude Code transcripts"]
+        got = json.loads(path.read_text())
+        self.assertEqual((got["ts"], got["frac"], got["pin"]), (1748271930123, 48271930.5, "[securikey:acct]"))
+        self.assertEqual(report.strings, 1)
+
+    def test_a_number_written_non_canonically_is_found_but_its_line_is_left_alone_and_counted(self):
+        # 1234567890.50 reads back as 1234567890.5, so no JSON style reproduces the line and a rewrite would
+        # change text that is not secret: it is detected by the token as written, and reported, not rewritten
+        text = '{"a":1234567890.50,"d":3}\n'
+        path = self.put(self.TRANSCRIPT, text)
+        report = self.run_scrub(["claude"], secrets={"dec": "1234567890.50"})["Claude Code transcripts"]
+        self.assertEqual(path.read_text(), text)
+        self.assertEqual((report.skipped_lines, report.strings, report.changed), (1, 0, 0))
+        self.assertEqual(scrub.line(report, apply=True)[0], "warn")
+
+    def test_a_number_as_written_matches_a_stored_value(self):
+        raw = scrub._raw_float("12345678e5")
+        self.assertEqual(scrub._number_name(raw, redact.known_forms({"exp": "12345678e5"})), "exp")
+        self.assertIsNone(scrub._number_name(1234567800000.0, redact.known_forms({"exp": "12345678e5"})))
+
+    def test_a_number_is_compared_with_stored_values_only(self):
+        row = line(type="x", n=4827193056)  # no stored value: not touched, whatever its shape
+        path = self.put(self.TRANSCRIPT, row + "\n")
+        report = self.run_scrub(["claude"])["Claude Code transcripts"]
+        self.assertEqual(path.read_text(), row + "\n")
+        self.assertEqual(report.changed, 0)
+
+    def test_a_line_no_style_reproduces_is_masked_as_raw_text_when_it_stays_strict_json(self):
+        odd = '{"t":"%s","n":1e400}' % TOKEN  # 1e400 reads as infinity: no style writes it back
+        path = self.put(self.TRANSCRIPT, "\n".join([line(t=TOKEN), odd, line(t="ok")]) + "\n")
+        report = self.run_scrub(["claude"])["Claude Code transcripts"]
+        self.assertEqual(path.read_text().split("\n"),
+                         [line(t="[redacted:github]"), '{"t":"[redacted:github]","n":1e400}', line(t="ok"), ""])
+        self.assertEqual((report.strings, report.skipped_lines, report.skipped_other), (2, 0, 0))
+
+    def test_a_nan_line_is_left_alone_and_counted_without_stopping_the_file(self):
+        nan = '{"t":"%s","n":NaN}' % TOKEN  # not strict JSON, and raw masking cannot make it so
+        path = self.put(self.TRANSCRIPT, "\n".join([line(t=TOKEN), nan, line(t=TOKEN)]) + "\n")
+        report = self.run_scrub(["claude"])["Claude Code transcripts"]
+        lines = path.read_text().split("\n")
+        self.assertEqual((lines[0], lines[1], lines[2]), (line(t="[redacted:github]"), nan, line(t="[redacted:github]")))
+        self.assertEqual((report.strings, report.skipped_lines, report.skipped_other, report.changed), (2, 1, 0, 1))
+        text = scrub.line(report, apply=True)[1]
+        self.assertIn("1 line(s) in a JSON style scrub cannot reproduce exactly left alone", text)
+
+    def test_a_file_whose_only_hit_is_a_nan_line_is_counted_not_rewritten(self):
+        nan = '{"t":"%s","n":NaN}\n' % TOKEN
+        path = self.put(self.TRANSCRIPT, nan)
+        ino = path.stat().st_ino
+        report = self.run_scrub(["claude"])["Claude Code transcripts"]
+        self.assertEqual(path.read_text(), nan)
+        self.assertEqual((path.stat().st_ino, report.changed, report.skipped_lines), (ino, 0, 1))
+        self.assertEqual(scrub.line(report, apply=True)[0], "warn")
+
+    def test_a_json_looking_line_in_a_text_file_does_not_stop_the_rest_of_it(self):
+        odd = '{"t":"%s","n":1e400}' % TOKEN
+        path = self.put(".vibe/logs/session/s1/out.log", "first " + TOKEN + "\n" + odd + "\n")
+        report = self.run_scrub(["vibe"])["Vibe session journal"]
+        self.assertNotIn(TOKEN, path.read_text())
+        self.assertEqual((report.changed, report.skipped_other), (1, 0))
+
+    def test_an_escaped_stored_value_on_a_line_that_cannot_be_rewritten_is_counted(self):
+        value = "p\u00e4ss/w\u00f6rd-123456"  # JSON writes the umlauts as \\u escapes in this line
+        bad = '{"k":"%s","n":NaN}\n' % json.dumps(value)[1:-1]
+        path = self.put(self.TRANSCRIPT, bad)
+        report = self.run_scrub(["claude"], secrets={"pw": value})["Claude Code transcripts"]
+        self.assertEqual(path.read_text(), bad)
+        self.assertEqual((report.skipped_lines, report.changed), (1, 0))
+
+    def test_the_raw_pass_masks_a_stored_value_that_json_wrote_escaped(self):
+        value = "p\u00e4ss/w\u00f6rd-123456"
+        for escaped in (json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]):
+            odd = '{"k":"%s","t":"%s","n":1e400}\n' % (escaped, TOKEN)  # unreproducible: raw pass
+            path = self.put(self.TRANSCRIPT, odd)
+            report = self.run_scrub(["claude"], secrets={"pw": value})["Claude Code transcripts"]
+            got = path.read_text()
+            self.assertEqual(got, '{"k":"[securikey:pw]","t":"[redacted:github]","n":1e400}\n')
+            self.assertEqual((report.skipped_lines, report.changed, report.names), (0, 1, {"pw"}))
+
+    def test_a_raw_masked_line_that_still_holds_a_stored_value_is_left_and_counted(self):
+        value = "p" + chr(0xC4) + "ss-secret-123"
+        odd = '{"k":"p\\u00C4ss-secret-123","t":"%s","n":1e400}\n' % TOKEN  # upper-case hex: not an escape we write
+        path = self.put(self.TRANSCRIPT, odd)
+        report = self.run_scrub(["claude"], secrets={"pw": value})["Claude Code transcripts"]
+        self.assertEqual(path.read_text(), odd)  # not half-masked and reported as done
+        self.assertEqual((report.skipped_lines, report.strings, report.changed), (1, 0, 0))
+
+    def test_the_raw_pass_never_edits_a_signed_block_on_a_line_no_style_reproduces(self):
+        signed = '{"type":"thinking","thinking":"k %s","signature":"sig"}' % TOKEN
+        odd = '{"m":[%s,{"type":"text","text":"plain %s"}],"n":1e400}\n' % (signed, TOKEN)  # unreproducible
+        path = self.put(self.TRANSCRIPT, odd)
+        ino = path.stat().st_ino
+        report = self.run_scrub(["claude"])["Claude Code transcripts"]
+        self.assertEqual(path.read_text(), odd)  # byte-identical: a raw edit would fail the resume
+        self.assertEqual((path.stat().st_ino, report.changed, report.strings, report.skipped_lines), (ino, 0, 0, 1))
+        self.assertEqual(report.thinking, 1)  # counted once, not again for the failed JSON attempt
+        self.assertIn("1 hit(s) inside signed thinking blocks left alone", scrub.line(report, apply=True)[1])
+
+    def test_a_line_no_style_reproduces_is_still_masked_when_its_signed_block_is_clean(self):
+        signed = '{"type":"thinking","thinking":"all clear","signature":"sig"}'
+        odd = '{"m":[%s,{"type":"text","text":"plain %s"}],"n":1e400}\n' % (signed, TOKEN)
+        path = self.put(self.TRANSCRIPT, odd)
+        report = self.run_scrub(["claude"])["Claude Code transcripts"]
+        self.assertEqual(path.read_text(), odd.replace(TOKEN, "[redacted:github]"))
+        self.assertEqual((report.thinking, report.skipped_lines, report.changed), (0, 0, 1))
+
+    def test_the_text_file_pass_never_edits_a_signed_block(self):
+        signed = '{"type":"thinking","thinking":"k %s","signature":"sig"}' % TOKEN
+        odd = '{"m":[%s],"n":1e400}\n' % signed
+        text = "first " + TOKEN + "\n" + odd
+        path = self.put(".vibe/logs/session/s1/out.log", text)
+        report = self.run_scrub(["vibe"])["Vibe session journal"]
+        self.assertEqual(path.read_text(), text)  # the whole file is left: counted, not half-edited
+        self.assertEqual((report.changed, report.skipped_other), (0, 1))
+
+    def test_an_empty_or_null_signature_is_not_a_signed_block(self):
+        row = line(type="x", a={"type": "thinking", "thinking": "k " + TOKEN, "signature": ""},
+                   b={"type": "thinking", "thinking": "k " + TOKEN, "signature": None},
+                   c={"type": "redacted_thinking", "data": ""})
+        path = self.put(self.TRANSCRIPT, row + "\n")
+        report = self.run_scrub(["claude"])["Claude Code transcripts"]
+        got = json.loads(path.read_text())
+        self.assertEqual((got["a"]["thinking"], got["b"]["thinking"]), ("k [redacted:github]",) * 2)
+        self.assertEqual(report.thinking, 0)
+
+    def test_a_number_secret_inside_a_signed_block_is_counted_and_left(self):
+        row = line(type="x", a={"type": "thinking", "thinking": "pin", "signature": "s", "n": 4827193056})
+        path = self.put(self.TRANSCRIPT, row + "\n")
+        report = self.run_scrub(["claude"], secrets={"bank_pin": "4827193056"})["Claude Code transcripts"]
+        self.assertEqual(json.loads(path.read_text())["a"]["n"], 4827193056)
+        self.assertEqual(report.thinking, 1)
 
     def test_a_recently_written_file_is_left_alone(self):
         path = self.put(self.TRANSCRIPT, line(t=TOKEN) + "\n", old=False)
@@ -558,15 +718,18 @@ class RobustnessTest(ScrubBase):
         self.assertIn("plain line", lines.read_text())
         self.assertEqual(json.loads(doc.read_text()), {"v": ["[securikey:jq]"]})
 
-    def test_a_json_line_no_style_reproduces_is_left_alone(self):
+    def test_a_json_line_no_style_reproduces_is_masked_as_raw_text(self):
         mixed = '{"t":"' + TOKEN + '","s":"\\udc80","u":"caf\u00e9"}'  # a lone surrogate escape next to raw non-ASCII
         big = '{"t":"' + TOKEN + '","n":1e400}'  # would come back as Infinity
         a = self.put(".claude/projects/p/a.jsonl", mixed + "\n")
         b = self.put(".claude/projects/p/b.jsonl", big + "\n")
         before = (a.read_bytes(), b.read_bytes())
         report = self.run_scrub(["claude"])["Claude Code transcripts"]
-        self.assertEqual((a.read_bytes(), b.read_bytes()), before)
-        self.assertEqual((report.skipped_other, report.changed), (2, 0))
+        self.assertEqual((report.skipped_lines, report.skipped_other, report.changed), (0, 0, 2))
+        for path in (a, b):  # no style reproduces them, but their raw text masks into strict JSON
+            self.assertNotIn(TOKEN, path.read_text())
+            json.loads(path.read_text())
+        self.assertNotEqual((a.read_bytes(), b.read_bytes()), before)
 
     def test_the_check_rejects_invalid_utf8_and_non_standard_numbers(self):
         with self.assertRaises(ValueError):
