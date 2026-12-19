@@ -231,6 +231,56 @@ class FileRewriteTest(ScrubBase):
         self.assertNotIn(TOKEN, path.read_text())
         self.assertEqual((report.changed, report.skipped_other), (1, 0))
 
+    def test_a_text_file_masks_a_stored_value_json_wrote_escaped_on_an_unreproducible_line(self):
+        value = "p\u00e4ss/w\u00f6rd-123456"
+        escaped = json.dumps(value)[1:-1]  # the \\u form: the plain character is the plain-text pass's job
+        for tail in (',"n":1e400}', ', "n":1}'):  # 1e400 reads as infinity; mixed spacing: no style writes either back
+            odd = '{"k":"%s","t":"%s"%s\n' % (escaped, TOKEN, tail)
+            path = self.put(".vibe/logs/session/s1/out.log", "first\n" + odd)
+            report = self.run_scrub(["vibe"], secrets={"pw": value})["Vibe session journal"]
+            self.assertEqual(path.read_text(), "first\n" + odd.replace(escaped, "[securikey:pw]").replace(TOKEN, "[redacted:github]"))
+            self.assertEqual((report.skipped_lines, report.changed, report.names), (0, 1, {"pw"}))
+
+    def test_a_text_line_whose_escape_masking_would_break_its_json_is_left_and_counted_once(self):
+        value = "\u00e4bcdefgh1"
+        odd = 'first\n{"a":"%s","b":"\\\\u00e4bcdefgh1", "n":1}\n' % value  # a literal escape spelling in a second string
+        path = self.put(".vibe/logs/session/s1/out.log", odd)
+        report = self.run_scrub(["vibe"], secrets={"pw": value})["Vibe session journal"]
+        got = path.read_text()
+        json.loads(got.split("\n")[1])  # the line still parses: no "\\[securikey:pw]" from replacing inside an escape
+        self.assertNotIn("\\[securikey", got)
+        self.assertEqual(report.skipped_lines, 1)  # the escaped spelling is still there: counted once
+
+    def test_a_text_file_counts_an_escaped_value_it_cannot_mask(self):
+        value = "p" + chr(0xC4) + "ss-secret-123"
+        odd = 'first\n{"k":"p\\u00C4ss-secret-123","n": 1,"m":2}\n'  # upper-case hex: not an escape we write
+        path = self.put(".vibe/logs/session/s1/out.log", odd)
+        report = self.run_scrub(["vibe"], secrets={"pw": value})["Vibe session journal"]
+        self.assertEqual(path.read_text(), odd)
+        self.assertEqual((report.skipped_lines, report.changed), (1, 0))
+        self.assertEqual(scrub.line(report, apply=True)[0], "warn")
+
+    def test_a_text_file_never_edits_a_signed_block_to_mask_an_escaped_value(self):
+        value = "p\u00e4ss/w\u00f6rd-123456"
+        signed = '{"type":"thinking","thinking":"k %s","signature":"sig"}' % json.dumps(value)[1:-1]
+        odd = '{"m":[%s,{"type":"text","text":"plain %s"}], "n":1}' % (signed, TOKEN)  # a hit outside it too
+        path = self.put(".vibe/logs/session/s1/out.log", "first " + TOKEN + "\n" + odd + "\n")
+        report = self.run_scrub(["vibe"], secrets={"pw": value})["Vibe session journal"]
+        got = path.read_text()
+        self.assertIn(signed, got)  # the signed block is byte for byte as it was
+        self.assertNotIn(TOKEN, got)  # the rest of the file, and the rest of that line, is still masked
+        self.assertEqual((report.changed, report.skipped_other, report.thinking, report.skipped_lines), (1, 0, 1, 1))
+        self.assertIn("signed thinking blocks left alone", scrub.line(report, apply=True)[1])
+
+    def test_a_line_that_is_both_broken_and_signed_is_counted_as_a_line_not_a_refused_file(self):
+        value = "\u00e4bcdefgh1"
+        signed = '{"type":"thinking","thinking":"k %s","signature":"sig"}' % json.dumps(value)[1:-1]
+        odd = '{"m":[%s],"b":"\\\\u00e4bcdefgh1","t":"%s", "n":1}' % (signed, TOKEN)  # a literal escape spelling too
+        path = self.put(".vibe/logs/session/s1/out.log", "first " + TOKEN + "\n" + odd + "\n")
+        report = self.run_scrub(["vibe"], secrets={"pw": value})["Vibe session journal"]
+        self.assertNotIn(TOKEN, path.read_text())
+        self.assertEqual((report.changed, report.skipped_other, report.skipped_lines), (1, 0, 1))
+
     def test_an_escaped_stored_value_on_a_line_that_cannot_be_rewritten_is_counted(self):
         value = "p\u00e4ss/w\u00f6rd-123456"  # JSON writes the umlauts as \\u escapes in this line
         bad = '{"k":"%s","n":NaN}\n' % json.dumps(value)[1:-1]

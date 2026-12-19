@@ -1,5 +1,20 @@
 # Changelog
 
+## [3.14.2] - 2026-12-14
+
+### Fixed
+- In a file that is not `.jsonl`, a JSON-looking line that no style reproduces now gets the two things a `.jsonl` line already had. A stored value that JSON wrote escaped (a non-ASCII or quoted password) is masked on that line, and a value that would still survive the plain-text pass (an escape spelling scrub does not generate, such as upper-case `Ä`) is counted as "N line(s) ... left alone" instead of staying in the file unreported. The signed-block rule holds, line by line as on a `.jsonl` file: if masking the escaped form would edit a signed thinking block (or leave the line not strict JSON), that line alone is left and counted (the hit is counted with the thinking hits) and the rest of the file is still masked.
+
+### Why
+An automated security review of the merged 3.14.1 code found the text-file path silently left such a value. Narrow: it needs a file that is not `.jsonl` (OpenCode's logs, Vibe's other files), an unreproducible JSON line and an escaped stored value together, and none was skipped in a dry run on the author's history. No new matching rule: the same helpers as the `.jsonl` path.
+
+### Gotchas
+- The escaped-value rewrite of a line is used only if the result still parses as standard JSON, as on a `.jsonl` line: a stored value can also appear as a literal escape spelling inside another string (`\\u00e4...`), and replacing it there leaves a broken escape. Then the line is left as it was and counted once. The new tests cover a `1e400` line and a mixed-spacing line, which no style writes back; the first draft of this entry wrongly said `1e400` no longer reaches the skip path.
+- On a counted line the plain-text pass may still mask its raw values: the count means a stored value survives there, not that the line is untouched.
+- A line can be counted and also rewritten: its escaped form is masked, but another spelling of the value survives, so it is counted as left alone. The summary line says "left alone" for both, as the `.jsonl` path does.
+- Not covered: a multi-line JSON document in a file that is not `.jsonl`, which no style reproduces, is still refused whole and not counted line by line (it never reaches this path).
+- Review fix: the text path now restores the thinking count when its JSON attempt is rolled back, as the `.jsonl` path does, so a signed-block hit is counted once.
+
 ## [3.14.1] - 2026-12-11
 
 ### Fixed

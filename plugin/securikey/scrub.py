@@ -249,12 +249,12 @@ def _mask_text_file(text, known, report):
     for line in text.split("\n"):
         body = line.rstrip("\r")
         if body.lstrip()[:1] in ("{", "["):
-            strings, names = report.strings, set(report.names)
+            strings, names, thinking = report.strings, set(report.names), report.thinking
             try:
                 new, _ = _mask_json_text(body, known, report)
-            except _Skip:  # this line only: the plain-text pass below still masks its stored values and tokens
-                report.strings, report.names = strings, names
-                new = None
+            except _Skip:  # this line only: the plain-text pass below masks its raw stored values and tokens
+                report.strings, report.names, report.thinking = strings, names, thinking
+                new = _escaped_line(body, known, report)
             if new is not None:
                 line, changed = new + line[len(body):], True
         lines.append(line)
@@ -267,6 +267,34 @@ def _mask_text_file(text, known, report):
         report.names.update(labels)
         return masked
     return joined if changed else None
+
+
+def _escaped_line(body, known, report):
+    """The text of a JSON-looking line of a text file that no style reproduces, with each stored value JSON wrote
+    escaped masked, or None when it holds none or masking it is not safe. A value that would still survive the
+    plain-text pass (an escape spelling we do not generate) is counted as left alone, not claimed as masked. As on
+    a .jsonl line, only this line is left when its rewrite is not strict JSON or would edit a signed thinking
+    block (counted as a thinking hit); the rest of the file is still masked."""
+    raw, escaped = _mask_escaped(body, known)
+    if escaped:
+        try:
+            _strict_line(raw)  # a literal escape spelling inside another string can leave a broken escape
+        except ValueError:
+            report.skipped_lines += 1  # left as it was; counted once, with or without a survivor
+            return None
+        before, after = _signed_blocks(body), _signed_blocks(raw)
+        if before != after:  # an edit would fail a resume: never written
+            report.skipped_lines += 1
+            report.thinking += len([block for block in before if block not in after]) or 1
+            return None
+    probe, _ = _mask_text(raw, known)
+    if _line_has_secret(probe, known):
+        report.skipped_lines += 1
+    if not escaped:
+        return None
+    report.strings += 1
+    report.names.update(escaped)
+    return raw
 
 
 def _strict_line(text):
