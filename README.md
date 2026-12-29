@@ -128,6 +128,7 @@ skey setup <name> --remove
 ```bash
 skey add github                                  # hidden prompt; never pass a value as an argument
 skey list
+skey copy github                                 # at your terminal, macOS: to the clipboard, never printed; clears after 45 s
 skey gen jwt_secret                                # a new random secret; made and stored without being shown
 skey add --config local_api                     # configuration, not a secret (a local server address): not redacted or blocked
 skey run --env GH_TOKEN=github -- gh api user

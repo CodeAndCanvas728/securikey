@@ -8,6 +8,7 @@
   skey pending                         the requests waiting, and what became of the answered ones
   skey approve [id]...                 answer the requests, at your own terminal
   skey list | skey rm <name>
+  skey copy <name>                     to the clipboard, never printed; cleared after 45 s (macOS, your terminal only)
   skey run [--env VAR=name]... [--dotenv FILE]... [--env-from-paperclip VAR=key]... -- <command...>
   skey import <.env file> [--all] [--dry-run]   move values into the keychain, leave `securikey:<name>`
   skey migrate [--dry-run] [--purge-old]   copy secrets from the pre-3.0.0 keychain item (service token-vault)
@@ -32,7 +33,7 @@ import secrets as _random
 import tempfile
 import time
 
-from securikey import approvals, audit, doctor, harnesses, hooks, hosts, migrate, paperclip, runfilter, scrub
+from securikey import approvals, audit, clipboard, doctor, harnesses, hooks, hosts, migrate, paperclip, runfilter, scrub
 from securikey.dotenv import LEGACY_REF_PREFIX, REF_PREFIX, is_ref, parse_dotenv, parse_ref, secret_like
 from securikey.redact import MIN_SECRET_LEN, OUTPUT_PATTERNS, PATTERNS, find, known_forms, redact
 from securikey.store import (LEGACY_SERVICE, KeychainStore, VaultError, check_name, config_names, is_headless,
@@ -115,6 +116,34 @@ def cmd_list(args, store):
         marked = set()
     lines = ["%s%s" % (name, "  (config)" if name in marked else "") for name in sorted(secrets)]
     print("\n".join(lines) if lines else "(no secrets stored)")
+
+
+COPY_CLEAR_SECONDS = 45
+COPY_WHY = "puts a secret value on the clipboard"
+
+
+def cmd_copy(args, store):
+    """Put a stored value on the clipboard for the person at the terminal. Only the name is printed."""
+    require_terminal("copy", COPY_WHY)
+    if not clipboard.available():
+        raise VaultError("copying to the clipboard is macOS only")
+    name = check_name(args.name)
+    value = store.load().get(name)
+    if not isinstance(value, str):
+        raise VaultError("no secret named %s" % name)
+    with clipboard.uninterrupted():
+        count = clipboard.copy(value)
+        try:  # before the audit record, which can take seconds or fail
+            clipboard.clear_later(count, COPY_CLEAR_SECONDS)
+            clears = True
+        except OSError:
+            clears = False
+        audit.record(store.service, "copy", [name], ())
+    if not clears:
+        print("copied %s" % name)
+        print("skey: the clipboard will not clear by itself; copy something else when you are done", file=sys.stderr)
+        return
+    print("copied %s; clears in %d s" % (name, COPY_CLEAR_SECONDS))
 
 
 def cmd_rm(args, store):
@@ -791,6 +820,8 @@ def parser():
     cfg.add_argument("name")
     cfg.add_argument("state", choices=["on", "off"])
     sub.add_parser("list", help="list the stored names (never values)", allow_abbrev=False)
+    sub.add_parser("copy", help="put a secret on the clipboard without printing it (macOS, your terminal only)",
+                   allow_abbrev=False).add_argument("name")
     sub.add_parser("rm", help="delete a secret", allow_abbrev=False).add_argument("name")
     run = sub.add_parser("run", help="run a command with secrets in its environment", allow_abbrev=False)
     run.add_argument("--env", action="append", default=[], metavar="VAR=name")
@@ -855,7 +886,8 @@ def _print_patterns():
 
 
 COMMANDS = {"add": cmd_add, "gen": cmd_gen, "request": cmd_request, "pending": cmd_pending,
-            "approve": cmd_approve, "config": cmd_config, "list": cmd_list, "rm": cmd_rm, "run": cmd_run, "import": cmd_import,
+            "approve": cmd_approve, "config": cmd_config, "list": cmd_list, "copy": cmd_copy,
+            "rm": cmd_rm, "run": cmd_run, "import": cmd_import,
             "hook": cmd_hook, "setup": cmd_setup, "warm": cmd_warm, "migrate": cmd_migrate, "sync": cmd_sync,
             "rotate": cmd_rotate, "doctor": cmd_doctor, "scrub": cmd_scrub,
             "patterns": lambda a, s: _print_patterns()}

@@ -1349,5 +1349,31 @@ class ModFailedResultTest(unittest.TestCase):
         self.assertNotIn("hookSpecificOutput", out or {})
 
 
+class CopyCommandTest(unittest.TestCase):
+    """An agent that could copy a value could read it back from the clipboard."""
+
+    def verdict(self, command):
+        return hooks.handle("pre", bash(command), MemoryStore())
+
+    def test_the_agent_may_not_copy_a_value(self):
+        for command in ("skey copy api_key", "./plugin/bin/skey copy api_key", 'bash -c "skey copy api_key"',
+                        "skey run -- skey copy api_key", "echo ok && skey copy api_key",
+                        "x=$(skey copy api_key)", "SKEY copy api_key"):
+            out = self.verdict(command)
+            self.assertTrue(denied(out), command)
+            reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+            self.assertIn("clipboard", reason)
+            self.assertIn("their own terminal", reason)
+            self.assertNotIn("skey request", reason)
+
+    def test_the_word_copy_elsewhere_passes(self):
+        for command in ("docker compose copy web:/a ${DEST}", "echo copy ${HOME}", "$TOOL copy a b", "skey list"):
+            self.assertFalse(denied(self.verdict(command)), command)
+
+    def test_the_other_commands_keep_their_reason(self):
+        out = self.verdict("skey sync paperclip")
+        self.assertIn("skey request", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+
 if __name__ == "__main__":
     unittest.main()

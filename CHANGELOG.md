@@ -1,5 +1,20 @@
 # Changelog
 
+## [3.15.0] - 2026-12-29
+
+### Added
+- `skey copy <name>` puts a stored value on the clipboard and prints only the name (macOS, your own terminal only). The clipboard is emptied after 45 seconds unless something else was copied since. The value is marked as concealed for clipboard managers and kept off Universal Clipboard. The audit log records the name.
+- The pre-hook refuses the command from an agent, with its own reason: an agent that could copy a value could read it back.
+
+### Why
+Pasting a key somewhere by hand needed a shell pipeline that left the key on the clipboard for good.
+
+### Gotchas
+- The hook also refuses text that quotes the command (a commit message, a search): describe it instead.
+- It does not judge a program name built by an expansion before the word copy. `copy` is not in `HUMAN_ONLY`, because that set would refuse ordinary commands that hold `${` and the word copy.
+- Ctrl-C, closing the tab and `kill` are ignored while the value is copied (normally a fraction of a second), so the clear is always scheduled.
+- What this does not protect against is in `docs/limits.md`.
+
 ## [3.14.3] - 2026-12-29
 
 ### Changed

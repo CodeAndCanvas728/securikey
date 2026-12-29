@@ -46,6 +46,7 @@ TV_METADATA = {"import", "add", "rm", "list", "warm", "patterns", "doctor", "mig
 # Subcommands that send values to a server whose address the command line can set
 # (the Paperclip URL variable set inline, then `skey sync`): the person runs them, not the agent.
 HUMAN_ONLY = {"sync", "rotate"}
+COPY_MATCH = "`skey copy`"  # not in HUMAN_ONLY: that set also judges the bare word, and `copy` is a common one
 MAX_BRACE_SCAN_CHARS = 16384
 MAX_BRACE_PASSES = 64  # brace nesting the gate expands; deeper is denied
 # A word after one of these is the program it runs: `env $S sync`, `bash -c "$S sync"`, `if $S sync`.
@@ -747,6 +748,9 @@ def _runs_human_only(command):
                             sub == "add" and any(w == "--config" or w.startswith("--config=")
                                                  for w in words[index + 2:]))):
                         return "`skey %s`" % ("config" if sub == "config" else "add --config")
+                    # An agent that could copy a value could read it back. Only the literal command, as above.
+                    if program == "skey" and sub == "copy":
+                        return COPY_MATCH
                     if sub in HUMAN_ONLY and dynamic_word:
                         return "`%s` before `%s`, a program that is not known" % (_clip(word), sub)
     return None
@@ -1271,6 +1275,11 @@ def pre_tool_use(event, secrets):
         return _deny("securikey: this tool call contains a secret (%s). Refer to secrets by name and let "
                      "`skey run --env VAR=<name> -- <command>` inject them." % ", ".join(found))
     matched = _runs_human_only(tool_input.get("command")) if tool == "Bash" else None
+    if matched == COPY_MATCH:
+        return _deny("securikey: `skey copy` puts a secret value on the clipboard, where any program can read it, "
+                     "so the user runs it in their own terminal, not the agent. To use a secret in a command, run "
+                     "`skey run --env VAR=<name> -- <command>`. (In written text, describe the command instead of "
+                     "quoting it.)")
     if matched:
         return _deny("securikey: `skey sync` and `skey rotate` send secret values to a server, and the "
                      "address can be set on the command line; `skey config` and `skey add --config` stop a "
