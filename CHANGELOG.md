@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.14.3] - 2026-12-29
+
+### Changed
+- The check for owner-only commands reads a plain command once instead of three times, and skips the substitution scan where there is nothing to find. Why: judging a 200 KB command took over 2 s in the PR hook, which failed the repo gate's own time limit. No verdict changes.
+- The search for dotenv files no longer checks every subfolder on disk before its 1,000-folder limit applies. Why: in a folder with 57,000 subfolders the limit saved little.
+  - Gotcha: folders that can't be listed now count towards the limit when there are more folders than it allows; the warning still says the search stopped.
+
 ## [3.14.2] - 2026-12-14
 
 ### Fixed

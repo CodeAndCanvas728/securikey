@@ -498,6 +498,63 @@ class PreToolUseTest(unittest.TestCase):
                 cmd = row.replace("BAD", bad).replace("GOOD", good).replace("\\n", "\n")
                 self.assertIsNone(hooks.handle("pre", bash_in(cmd, tmp), STORE), cmd)
 
+    def test_the_folder_limit_also_bounds_the_folders_checked_on_disk(self):
+        # os.walk checks every subfolder for a link before it enters the first: 57,000 of them in a full temp folder.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(hooks, "DOTENV_MAX_DIRS", 5):
+            for number in range(4):
+                (Path(tmp) / ("d%d" % number)).mkdir()
+            problems = []
+            hooks._dotenv_files(tmp, problems)
+            self.assertEqual(problems, [])  # five folders with the root: at the limit, nothing left out
+            for number in range(4, 60):
+                (Path(tmp) / ("d%d" % number)).mkdir()
+            (Path(tmp) / ".env").write_text("A=1\n")
+            with mock.patch("os.path.islink", wraps=os.path.islink) as checked:
+                found = hooks._dotenv_files(tmp, problems)
+            self.assertLessEqual(checked.call_count, 10)  # once here and once in os.walk, for five folders
+            self.assertEqual([path.name for path in found], [".env"])
+            self.assertEqual(len(problems), 1)
+            self.assertIn("stopped after 5 folders", problems[0])
+
+    def test_a_linked_folder_does_not_use_up_the_folder_limit(self):
+        # The search never enters a link, so a link must not push a real folder out.
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            for number in range(6):
+                (Path(tmp) / ("link%d" % number)).symlink_to(outside, target_is_directory=True)
+            (Path(tmp) / "real").mkdir()
+            (Path(tmp) / "real" / ".env").write_text("A=1\n")
+            real_walk = os.walk
+
+            def links_first(root, **options):
+                for dirpath, dirnames, filenames in real_walk(root, **options):
+                    dirnames.sort()  # the order on disk is not fixed: put the links before the real folder
+                    yield dirpath, dirnames, filenames
+
+            problems = []
+            with mock.patch.object(hooks, "DOTENV_MAX_DIRS", 2), mock.patch.object(hooks.os, "walk", links_first):
+                found = hooks._dotenv_files(tmp, problems)
+            self.assertEqual([path.parent.name for path in found], ["real"])
+            self.assertEqual(problems, [])
+
+    def test_each_distinct_reading_of_a_command_is_judged_once(self):
+        # The command, its substitutions flattened and its braces expanded are the same text for a plain command.
+        for command, readings in (("echo a", 1), ("echo $(date)", 2), ("echo {a,b}", 2)):
+            with self.subTest(command), mock.patch.object(hooks, "_command_positions",
+                                                          wraps=hooks._command_positions) as judged:
+                self.assertIsNone(hooks._runs_human_only(command))
+                texts = [" ".join(call.args[0]) for call in judged.call_args_list]
+                self.assertEqual(sum(text.startswith("echo") for text in texts), readings, texts)
+
+    def test_text_without_a_substitution_is_not_scanned_for_one(self):
+        class Text(str):
+            def __getitem__(self, index):
+                raise AssertionError("scanned character by character")
+
+        self.assertEqual(hooks._substitution_bodies(Text("cat <<EOF > notes.md (a) $b")), [])
+        for text, bodies in (("a $(b) c", ["b"]), ("a <(b) c", ["b"]), ("a `b` c", ["b"]),
+                             ("a $(b", ["b"]), ("a `b", ["b"])):
+            self.assertEqual(hooks._substitution_bodies(text), bodies, text)
+
     def test_many_unclosed_heredocs_are_judged_in_linear_time(self):
         # origin/main's heredoc strip searched to the end for every unclosed tag: 200 KB took about 14 s of the 15 s limit.
         started = time.time()

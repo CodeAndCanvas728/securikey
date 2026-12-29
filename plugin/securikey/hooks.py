@@ -8,6 +8,7 @@ Messages name what was found (secret names, token kinds); they never contain a v
 """
 import bisect
 import heapq
+import itertools
 import os
 import re
 import shlex
@@ -125,17 +126,25 @@ DOTENV_MAX_LINES = 1000  # lines parsed per file: bounds the parse, which the by
 def _dotenv_files(root, problems):
     """The .env files under root. What the walk can't cover goes to problems: a folder it
     can't list, and anything past the folder or file limit."""
-    root, found, seen = Path(root), [], 0
+    root, found, seen, stopped = Path(root), [], 0, False
     unlisted = []
     # Shallowest first, and the names that hold real secrets before any other name, so a file or
     # byte limit drops the deepest, oddly named files, and decoys named `.env.a01` can't push
     # `.env.local` out. A name only lowers the file's rank, never skips it.
     for count, (dirpath, dirnames, filenames) in enumerate(os.walk(root, onerror=unlisted.append)):
         if count >= DOTENV_MAX_DIRS:
-            problems.append("the search stopped after %d folders, so deeper .env files were not read" % DOTENV_MAX_DIRS)
+            stopped = True
             break
         depth = len(Path(dirpath).relative_to(root).parts)
         dirnames[:] = [d for d in dirnames if d not in DOTENV_SKIP_DIRS and depth < DOTENV_MAX_DEPTH]
+        left = DOTENV_MAX_DIRS - count
+        if len(dirnames) > left:
+            # The walk checks each name on disk before it enters the first, so names past the limit are dropped here.
+            # It never enters a link, so a link does not count.
+            real = (d for d in dirnames if not os.path.islink(os.path.join(dirpath, d)))
+            dirnames[:] = list(itertools.islice(real, left))
+            # Said even when some of the folders kept can't be listed and the count stays under the limit.
+            stopped = stopped or len(dirnames) == left
         names = [name for name in filenames if DOTENV_NAME_RE.match(name) and not SAFE_ENV_RE.fullmatch(name)]
         seen += len(names)
         # Only the best-ranked files are kept as the walk goes, so the list can't grow with the tree.
@@ -143,6 +152,8 @@ def _dotenv_files(root, problems):
             DOTENV_MAX_FILES,
             found + [((depth, name not in DOTENV_COMMON_NAMES, str(Path(dirpath) / name)), Path(dirpath) / name)
                      for name in names])
+    if stopped:
+        problems.append("the search stopped after %d folders, so deeper .env files were not read" % DOTENV_MAX_DIRS)
     if unlisted:
         problems.append("%d folder(s) could not be listed" % len(unlisted))
     if seen > DOTENV_MAX_FILES:
@@ -444,6 +455,8 @@ def _words(segment):
 
 def _substitution_bodies(text):
     """The text inside each $(...) or `...` in the text."""
+    if "$(" not in text and "<(" not in text and "`" not in text:
+        return []  # the scan below goes character by character
     bodies = []
     index = 0
     while index < len(text):
@@ -710,7 +723,7 @@ def _runs_human_only(command):
     # Any parameter expansion (`${IFS}`, `${IFS:0:1}`, `${IFS%?}`, `$IFS`) becomes its own dynamic word, so
     # `skey${IFS:0:1}sync` reads as `skey $X sync`: a subcommand that is not known.
     spaced = re.sub(r"\$\{[^{}]*\}|\$IFS\b", " $X ", braced)
-    for text in (command, flat, spaced):
+    for text in dict.fromkeys((command, flat, spaced)):  # a plain command reads the same all three ways
         for segment in re.split(r"&&|\|\||[;|&\n(){}]", text):
             for part in [segment] + _substitutions(segment):
                 words = [_unquoted(w.strip("`")) for w in _words(part)]
